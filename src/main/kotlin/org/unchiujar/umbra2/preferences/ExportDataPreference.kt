@@ -46,6 +46,7 @@ import org.slf4j.LoggerFactory
 import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.backend.LocationRecorder
 import org.unchiujar.umbra2.io.GpxExporter
+import org.unchiujar.umbra2.testing.UmbraIdling
 import java.io.File
 import java.io.FileOutputStream
 
@@ -67,6 +68,8 @@ class ExportDataPreference(context: Context, attrs: AttributeSet?) : Preference(
             return
         }
 
+        UmbraIdling.increment()
+
         val progress = ProgressDialog(appContext).apply {
             setCancelable(false)
             setMax(100)
@@ -76,43 +79,47 @@ class ExportDataPreference(context: Context, attrs: AttributeSet?) : Preference(
         }
 
         lifecycleOwner.lifecycleScope.launch(Dispatchers.IO) {
-            val recorder = LocationRecorder(appContext)
-            val locations = recorder.selectAll()
-            val noOfLocations = locations.size
-            logger.debug("Loaded {} locations from database .", noOfLocations)
-            withContext(Dispatchers.Main) {
-                progress.max = noOfLocations
-            }
-
-            val exporter = GpxExporter()
-            val exportDir = appContext.filesDir
-            val exported = File(exportDir, "umbra_${System.currentTimeMillis()}_.gpx")
-            exported.createNewFile()
-
-            exporter.prepare(FileOutputStream(exported))
-            exporter.writeHeader()
-            if (noOfLocations > 0) {
-                exporter.writeBeginTrack(locations.first())
-                exporter.writeOpenSegment()
-                var written = 0
-                for (location in locations) {
-                    exporter.writeLocation(location)
-                    if (written % 5 == 0) {
-                        withContext(Dispatchers.Main) {
-                            progress.incrementProgressBy(1)
-                        }
-                    }
-                    written++
+            try {
+                val recorder = LocationRecorder(appContext)
+                val locations = recorder.selectAll()
+                val noOfLocations = locations.size
+                logger.debug("Loaded {} locations from database .", noOfLocations)
+                withContext(Dispatchers.Main) {
+                    progress.max = noOfLocations
                 }
-                exporter.writeCloseSegment()
-                exporter.writeEndTrack(locations.last())
-            }
-            exporter.writeFooter()
-            exporter.close()
 
-            withContext(Dispatchers.Main) {
-                progress.dismiss()
-                showExportDialog(exported)
+                val exporter = GpxExporter()
+                val exportDir = appContext.filesDir
+                val exported = File(exportDir, "umbra_${System.currentTimeMillis()}_.gpx")
+                exported.createNewFile()
+
+                exporter.prepare(FileOutputStream(exported))
+                exporter.writeHeader()
+                if (noOfLocations > 0) {
+                    exporter.writeBeginTrack(locations.first())
+                    exporter.writeOpenSegment()
+                    var written = 0
+                    for (location in locations) {
+                        exporter.writeLocation(location)
+                        if (written % 5 == 0) {
+                            withContext(Dispatchers.Main) {
+                                progress.incrementProgressBy(1)
+                            }
+                        }
+                        written++
+                    }
+                    exporter.writeCloseSegment()
+                    exporter.writeEndTrack(locations.last())
+                }
+                exporter.writeFooter()
+                exporter.close()
+
+                withContext(Dispatchers.Main) {
+                    progress.dismiss()
+                    showExportDialog(exported)
+                }
+            } finally {
+                UmbraIdling.decrement()
             }
         }
     }

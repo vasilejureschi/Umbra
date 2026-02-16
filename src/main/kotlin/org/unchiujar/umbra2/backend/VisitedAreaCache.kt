@@ -44,6 +44,7 @@ import org.unchiujar.umbra2.activities.FogOfExplore
 import org.unchiujar.umbra2.location.ApproximateLocation
 import org.unchiujar.umbra2.location.LocationOrder
 import org.unchiujar.umbra2.services.LocationService
+import org.unchiujar.umbra2.testing.UmbraTestHooks
 import java.util.Collections
 import java.util.SortedSet
 import java.util.Timer
@@ -68,6 +69,18 @@ class VisitedAreaCache(private val context: Context) : ExploredProvider {
     private var service: Messenger? = null
     private var isBound = false
     private val messenger = Messenger(IncomingHandler(Handler(Looper.getMainLooper())))
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(className: ComponentName, service: IBinder) {
+            this@VisitedAreaCache.service = Messenger(service)
+            LOGGER.debug("Client Attached.")
+            sendMessage(LocationService.MSG_REGISTER_CLIENT)
+        }
+
+        override fun onServiceDisconnected(className: ComponentName) {
+            service = null
+            LOGGER.debug("Disconnected from location service")
+        }
+    }
 
     init {
         val updateDb = object : TimerTask() {
@@ -163,20 +176,11 @@ class VisitedAreaCache(private val context: Context) : ExploredProvider {
         }
     }
 
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(className: ComponentName, service: IBinder) {
-            this@VisitedAreaCache.service = Messenger(service)
-            LOGGER.debug("Client Attached.")
-            sendMessage(LocationService.MSG_REGISTER_CLIENT)
-        }
-
-        override fun onServiceDisconnected(className: ComponentName) {
-            service = null
-            LOGGER.debug("Disconnected from location service")
-        }
-    }
-
     private fun doBindService() {
+        if (UmbraTestHooks.skipLocationService) {
+            LOGGER.debug("Skipping location service bind for tests")
+            return
+        }
         context.bindService(locationServiceIntent, connection, Context.BIND_AUTO_CREATE)
         isBound = true
         LOGGER.debug("Binding to location service")

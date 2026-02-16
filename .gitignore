@@ -1,3 +1,6 @@
+build/
+avd/
+android-sdk/
 bin/*
 gen/**/*
 target/

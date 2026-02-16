@@ -43,6 +43,7 @@ import org.slf4j.LoggerFactory
 import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.databinding.ActivityPreferencesBinding
 import org.unchiujar.umbra2.io.GpxImporter
+import org.unchiujar.umbra2.testing.UmbraIdling
 import org.xml.sax.SAXException
 import java.io.IOException
 import javax.xml.parsers.ParserConfigurationException
@@ -84,6 +85,7 @@ class Preferences : AppCompatActivity() {
         }
 
         private fun importGpx(uri: Uri) {
+            UmbraIdling.increment()
             val progress = ProgressDialog(requireContext()).apply {
                 setCancelable(false)
                 setProgressStyle(ProgressDialog.STYLE_SPINNER)
@@ -107,6 +109,7 @@ class Preferences : AppCompatActivity() {
                     withContext(Dispatchers.Main) {
                         progress.dismiss()
                     }
+                    UmbraIdling.decrement()
                 }
             }
         }

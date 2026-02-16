@@ -85,6 +85,8 @@ import org.unchiujar.umbra2.io.GpxImporter
 import org.unchiujar.umbra2.overlays.CustomUrlProvider
 import org.unchiujar.umbra2.overlays.ExploredTileProvider
 import org.unchiujar.umbra2.services.LocationService
+import org.unchiujar.umbra2.testing.UmbraIdling
+import org.unchiujar.umbra2.testing.UmbraTestHooks
 import org.xml.sax.SAXException
 import java.io.IOException
 import javax.xml.parsers.ParserConfigurationException
@@ -187,20 +189,26 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         binding.checkFullscreen.setOnClickListener { disableFullscreen(it) }
 
         val mapFragment = supportFragmentManager.findFragmentById(R.id.map) as? SupportMapFragment
-        mapFragment?.getMapAsync(this)
+        if (!UmbraTestHooks.skipMapInit) {
+            mapFragment?.getMapAsync(this)
+        }
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
 
         locationServiceIntent = Intent(this, LocationService::class.java).apply {
             action = SERVICE_INTENT_NAME
         }
-        ContextCompat.startForegroundService(this, locationServiceIntent)
+        if (!UmbraTestHooks.skipLocationService) {
+            ContextCompat.startForegroundService(this, locationServiceIntent)
+        }
 
         ensureNotificationPermission()
 
         recorder = (application as UmbraApplication).cache
         checkConnectivity()
-        askForStars()
+        if (!UmbraTestHooks.skipRateDialog) {
+            askForStars()
+        }
     }
 
     override fun onMapReady(googleMap: GoogleMap) {
@@ -213,10 +221,15 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
         enableMyLocationIfPermitted()
         configureInitialCamera()
-        startLocationUpdates()
+        if (!UmbraTestHooks.skipLocationUpdates) {
+            startLocationUpdates()
+        }
     }
 
     private fun configureInitialCamera() {
+        if (UmbraTestHooks.skipLocationUpdates) {
+            return
+        }
         val currentMap = map ?: return
         if (restoredLat != null && restoredLong != null && restoredZoom != null) {
             val cameraPosition = CameraPosition.Builder()
@@ -245,6 +258,9 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         val currentMap = map ?: return
         if (hasLocationPermission()) {
             currentMap.isMyLocationEnabled = true
+            if (UmbraTestHooks.skipLocationUpdates) {
+                return
+            }
             requestBackgroundLocationPermissionIfNeeded()
             startLocationUpdates()
         } else {
@@ -345,6 +361,8 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         val data = intent?.data ?: return
         LOGGER.debug("File URI is {}", data)
 
+        UmbraIdling.increment()
+
         val progress = ProgressDialog(this).apply {
             setCancelable(false)
             setProgressStyle(ProgressDialog.STYLE_SPINNER)
@@ -373,6 +391,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                 withContext(Dispatchers.Main) {
                     progress.dismiss()
                 }
+                UmbraIdling.decrement()
             }
         }
     }
@@ -413,7 +432,9 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         loadProgress?.cancel()
         LOGGER.debug("onResume completed.")
         doBindService()
-        startLocationUpdates()
+        if (!UmbraTestHooks.skipLocationUpdates) {
+            startLocationUpdates()
+        }
 
         val currentMap = map ?: return
         currentMap.clear()
@@ -628,6 +649,9 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun doBindService() {
+        if (UmbraTestHooks.skipLocationService) {
+            return
+        }
         bindService(locationServiceIntent, connection, Context.BIND_AUTO_CREATE)
         LOGGER.debug("Binding to location service")
     }

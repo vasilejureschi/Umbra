@@ -30,7 +30,9 @@ package org.unchiujar.umbra2.activities
 
 import android.app.Application
 import org.unchiujar.umbra2.backend.ExploredProvider
+import org.unchiujar.umbra2.backend.LocationVolatileRecorder
 import org.unchiujar.umbra2.backend.VisitedAreaCache
+import org.unchiujar.umbra2.testing.UmbraTestHooks
 
 class UmbraApplication : Application() {
     lateinit var cache: ExploredProvider
@@ -38,7 +40,11 @@ class UmbraApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
-        cache = VisitedAreaCache(this)
+        cache = if (UmbraTestHooks.skipLocationService) {
+            LocationVolatileRecorder.getInstance()
+        } else {
+            VisitedAreaCache(this)
+        }
     }
 
     fun setCache(cache: ExploredProvider) {
