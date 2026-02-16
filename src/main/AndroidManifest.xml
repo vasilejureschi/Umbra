@@ -26,13 +26,17 @@
          Vasile Jureschi <vasile.jureschi@gmail.com> - initial API and implementation
         Yen-Liang, Shen - Simplified Chinese and Traditional Chinese translations
 -->
-<manifest xmlns:android="http://schemas.android.com/apk/res/android"
-          package="org.unchiujar.umbra2">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE"/>
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 
@@ -46,7 +50,8 @@
             android:logo="@drawable/icon"
             android:name="org.unchiujar.umbra2.activities.UmbraApplication"
             android:theme="@style/CustomActionBarTheme"
-            android:allowBackup="true">
+            android:allowBackup="true"
+            android:usesCleartextTraffic="true">
 
         <meta-data
                 android:name="com.google.android.gms.version"
@@ -58,6 +63,7 @@
                 android:launchMode="singleInstance"
                 android:multiprocess="false"
                 android:name="org.unchiujar.umbra2.activities.FogOfExplore"
+                android:exported="true"
                 android:screenOrientation="sensor">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
@@ -98,9 +104,10 @@
             </intent-filter>
         </activity>
 
-        <uses-library android:name="com.google.android.maps"/>
-
-        <service android:name="org.unchiujar.umbra2.services.LocationService">
+        <service
+                android:name="org.unchiujar.umbra2.services.LocationService"
+                android:exported="false"
+                android:foregroundServiceType="location">
             <intent-filter>
                 <action android:name="org.unchiujar.umbra2.LocationService"/>
             </intent-filter>
@@ -117,14 +124,27 @@
             </intent-filter>
         </receiver>
 
-        <activity android:name="org.unchiujar.umbra2.activities.Help"/>
+        <provider
+                android:name="androidx.core.content.FileProvider"
+                android:authorities="${applicationId}.fileprovider"
+                android:exported="false"
+                android:grantUriPermissions="true">
+            <meta-data
+                    android:name="android.support.FILE_PROVIDER_PATHS"
+                    android:resource="@xml/file_paths"/>
+        </provider>
+
+        <activity
+                android:name="org.unchiujar.umbra2.activities.Help"
+                android:exported="false"/>
         <activity
                 android:name="org.unchiujar.umbra2.activities.Preferences"
+                android:exported="false"
                 android:windowSoftInputMode="stateHidden"/>
 
         <meta-data
                 android:name="com.google.android.maps.v2.API_KEY"
-                android:value="AIzaSyBPYHF-CkwRiUB2w7F-7prSaWBqNAqoKDo"/>
+                android:value="${MAPS_API_KEY}"/>
         <!-- debug key: AIzaSyBnOaTCzzVIwS44ssONvav0eeLh607JUiQ -->
         <!-- release key: AIzaSyBPYHF-CkwRiUB2w7F-7prSaWBqNAqoKDo -->
     </application>

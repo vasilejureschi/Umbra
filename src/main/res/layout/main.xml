@@ -32,7 +32,7 @@
               android:orientation="vertical"
               android:id="@+id/fog_of_explore">
 
-    <android.support.v7.widget.Toolbar
+    <androidx.appcompat.widget.Toolbar
             android:id="@+id/toolbar"
             android:layout_height="wrap_content"
             android:layout_width="match_parent"
@@ -44,7 +44,7 @@
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:layout_below="@id/toolbar"
-              android:name="com.google.android.gms.maps.MapFragment"/>
+              android:name="com.google.android.gms.maps.SupportMapFragment"/>
     <ImageButton
         android:id="@+id/check_fullscreen"
         android:layout_width="?attr/actionBarSize"
