@@ -82,5 +82,6 @@
     <string name="bug_me_not">Stop bugging me!</string>
     <string name="remind_later">稍候</string>
     <string name="rate">评分</string>
+    <string name="osm_attribution">地图数据 (c) OpenStreetMap 贡献者</string>
 
 </resources>

@@ -93,5 +93,6 @@
     <string name="boot_start_off">Do not start Umbra on boot. Check to start Umbra on boot.</string>
     <string name="boot_start_on">Start Umbra on boot. Uncheck to not start Umbra on boot.</string>
     <string name="boot_start_title">Start Umbra on boot</string>
+    <string name="osm_attribution">Map data (c) OpenStreetMap contributors</string>
 
 </resources>

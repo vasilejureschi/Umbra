@@ -37,7 +37,9 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.location.Location
+import android.os.SystemClock
 import android.preference.PreferenceManager
+import android.util.LruCache
 import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.LatLngBounds
 import com.google.android.gms.maps.model.Tile
@@ -50,6 +52,9 @@ import org.unchiujar.umbra2.location.ApproximateLocation
 import org.unchiujar.umbra2.location.LocationOrder
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.atan
 import kotlin.math.exp
 import kotlin.math.max
@@ -57,9 +62,54 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class ExploredTileProvider(private val context: Context) : TileProvider {
-    private data class TileCoordinates(val x: Int, val y: Int, val zoom: Int)
+    private data class TileCacheKey(
+        val x: Int,
+        val y: Int,
+        val zoom: Int,
+        val quality: Int,
+        val version: Int
+    )
 
-    private val tilesCache = ConcurrentHashMap<TileCoordinates, Bitmap>()
+    private data class TileMetricsKey(
+        val x: Int,
+        val y: Int,
+        val zoom: Int,
+        val quality: Int
+    )
+
+    private data class TileMetrics(
+        val bounds: LatLngBounds,
+        val enlargedBounds: LatLngBounds,
+        val pixelsMeter: Double,
+        val radius: Int,
+        val passes: Int
+    )
+
+    private enum class TileQuality(val id: Int) {
+        FULL(0),
+        LOW(1)
+    }
+
+    private val bitmapCache = object : LruCache<TileCacheKey, Bitmap>(BITMAP_CACHE_KB) {
+        override fun sizeOf(key: TileCacheKey, value: Bitmap): Int {
+            return (value.rowBytes * value.height) / 1024
+        }
+    }
+
+    private val bytesCache = object : LruCache<TileCacheKey, ByteArray>(BYTES_CACHE_KB) {
+        override fun sizeOf(key: TileCacheKey, value: ByteArray): Int {
+            return value.size / 1024
+        }
+    }
+
+    private val metricsCache = object : LruCache<TileMetricsKey, TileMetrics>(METRICS_CACHE_SIZE) {}
+    private val pendingRenders = ConcurrentHashMap<TileCacheKey, Boolean>()
+    private val renderExecutor = Executors.newSingleThreadExecutor()
+    private val tileStats = TileStats()
+    private var tileUpdateListener: ((Int) -> Unit)? = null
+    private var isMoving = false
+    private var transparencyVersion = 0
+    private var lastTransparencyPref = Int.MIN_VALUE
 
     private val rectPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.BLACK
@@ -81,39 +131,30 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
     }
 
     private var locations: List<ApproximateLocation> = emptyList()
+    private val lastProcessedCountByZoom = ConcurrentHashMap<Int, Int>()
+    private val exploredVersionByZoom = ConcurrentHashMap<Int, Int>()
     private val pixelOrigin = WorldCoordinate(TILE_SIZE / 2.0, TILE_SIZE / 2.0)
     private val pixelsPerLonDegree = TILE_SIZE / 360.0
     private val pixelsPerLonRadian = TILE_SIZE / (2 * Math.PI)
 
     override fun getTile(x: Int, y: Int, zoom: Int): Tile {
-        val alpha = 255 - PreferenceManager.getDefaultSharedPreferences(context)
-            .getInt(Preferences.TRANSPARENCY, 120)
-        rectPaint.alpha = alpha
+        updateOverlayAlpha()
 
         LOGGER.debug("Getting tile for coordinates {} {} and zoom {}", x, y, zoom)
-        val image = draw(x, y, zoom)
-        val stream = ByteArrayOutputStream()
-        image.compress(Bitmap.CompressFormat.PNG, 100, stream)
-        return Tile(TILE_SIZE, TILE_SIZE, stream.toByteArray())
+        val quality = if (isMoving) TileQuality.LOW else TileQuality.FULL
+        val bitmap = getOrRenderBitmap(x, y, zoom, quality, allowAsync = false)
+        val key = cacheKey(x, y, zoom, quality)
+        val bytes = getOrCompressBytes(key, bitmap)
+        maybeLogStats()
+        return Tile(TILE_SIZE, TILE_SIZE, bytes)
     }
 
     /**
      * Get the dimensions of the Tile in LatLng coordinates.
      */
     fun getTileBounds(x: Int, y: Int, zoom: Int): LatLngBounds {
-        val noTiles = 1 shl zoom
-        val longitudeSpan = 360.0 / noTiles
-        val longitudeMin = -180.0 + x * longitudeSpan
-
-        val mercatorMax = 180 - (y.toDouble() / noTiles) * 360
-        val mercatorMin = 180 - ((y + 1).toDouble() / noTiles) * 360
-        val latitudeMax = toLatitude(mercatorMax)
-        val latitudeMin = toLatitude(mercatorMin)
-
-        return LatLngBounds(
-            LatLng(latitudeMin, longitudeMin),
-            LatLng(latitudeMax, longitudeMin + longitudeSpan)
-        )
+        val metrics = getTileMetrics(x, y, zoom, TileQuality.FULL)
+        return metrics.bounds
     }
 
     private fun toLatitude(mercator: Double): Double {
@@ -155,38 +196,26 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
     data class WorldCoordinate(val x: Double, val y: Double)
 
     fun draw(x: Int, y: Int, zoom: Int): Bitmap {
+        return draw(x, y, zoom, TileQuality.FULL)
+    }
+
+    private fun draw(x: Int, y: Int, zoom: Int, quality: TileQuality): Bitmap {
         LOGGER.debug("Drawing tile...")
+        updateOverlayAlpha()
         val bitmap = Bitmap.createBitmap(TILE_SIZE, TILE_SIZE, Bitmap.Config.ARGB_8888)
+        val metrics = getTileMetrics(x, y, zoom, quality)
 
-        val bounds = getTileBounds(x, y, zoom)
-        val center = bounds.center
-        val diagonal = computeDistanceBetween(bounds.northeast, bounds.southwest) * 2
-        val enlargedBounds = LatLngBounds.Builder()
-            .include(computeOffset(center, diagonal, 0.0))
-            .include(computeOffset(center, diagonal, 90.0))
-            .include(computeOffset(center, diagonal, 180.0))
-            .include(computeOffset(center, diagonal, 270.0))
-            .build()
-
-        LOGGER.debug("Tile bounds are {}", bounds)
-        LOGGER.debug("Enlarged tile bounds are {}", enlargedBounds)
-
-        val passes = if (zoom < 14) 1 else zoom - 8
-        LOGGER.debug("Shading passes {}  ", passes)
-
-        val pixelsMeter = pixelsPerMeter(
-            TILE_SIZE,
-            LatLng(bounds.southwest.latitude, bounds.southwest.longitude),
-            LatLng(bounds.northeast.latitude, bounds.southwest.longitude)
-        )
-        var radius = (LocationOrder.METERS_RADIUS * 2 * pixelsMeter).toInt()
-        radius = if (radius <= RADIUS_SHADE_THRESHOLD) RADIUS_SHADE_THRESHOLD else radius
+        LOGGER.debug("Tile bounds are {}", metrics.bounds)
+        if (quality == TileQuality.FULL) {
+            LOGGER.debug("Enlarged tile bounds are {}", metrics.enlargedBounds)
+        }
+        LOGGER.debug("Shading passes {}", metrics.passes)
 
         LOGGER.debug(
             "View distance is {} meters, radius in pixels is {} pixel per meter is {}",
             LocationOrder.METERS_RADIUS,
-            radius,
-            pixelsMeter
+            metrics.radius,
+            metrics.pixelsMeter
         )
 
         val canvas = Canvas(bitmap)
@@ -195,19 +224,56 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         LOGGER.debug("Processing locations {}", locations)
         for (location in locations) {
             val point = LatLng(location.latitude, location.longitude)
-            if (enlargedBounds.contains(point)) {
-                drawShadedDisc(radius, passes, latLngToTilePoint(point, x, y, zoom), canvas)
+            if (metrics.enlargedBounds.contains(point)) {
+                drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(point, x, y, zoom), canvas)
             }
         }
 
         canvas.drawBitmap(bitmap, 0f, 0f, rectPaint)
-        tilesCache[TileCoordinates(x, y, zoom)] = bitmap
         return bitmap
     }
 
     fun setExplored(locations: List<ApproximateLocation>, zoom: Int) {
         this.locations = locations
-        LOGGER.debug("Explored size is:{} ", this.locations.size)
+        val previousCount = lastProcessedCountByZoom[zoom] ?: 0
+        val newCount = locations.size
+        LOGGER.debug("Explored size is:{} ", newCount)
+        if (newCount < previousCount) {
+            clearTilesForZoom(zoom)
+            incrementExploredVersion(zoom)
+            lastProcessedCountByZoom[zoom] = newCount
+            return
+        }
+        if (newCount == previousCount) {
+            return
+        }
+        incrementExploredVersion(zoom)
+        for (i in previousCount until newCount) {
+            val location = locations[i]
+            updateTile(LatLng(location.latitude, location.longitude), zoom)
+        }
+        lastProcessedCountByZoom[zoom] = newCount
+    }
+
+    private fun clearTilesForZoom(zoom: Int) {
+        val bitmapSnapshot = bitmapCache.snapshot().keys
+        for (key in bitmapSnapshot) {
+            if (key.zoom == zoom) {
+                bitmapCache.remove(key)
+            }
+        }
+        val bytesSnapshot = bytesCache.snapshot().keys
+        for (key in bytesSnapshot) {
+            if (key.zoom == zoom) {
+                bytesCache.remove(key)
+            }
+        }
+        val metricsSnapshot = metricsCache.snapshot().keys
+        for (key in metricsSnapshot) {
+            if (key.zoom == zoom) {
+                metricsCache.remove(key)
+            }
+        }
     }
 
     fun pixelsPerMeter(width: Int, start: LatLng, stop: LatLng): Double {
@@ -235,32 +301,254 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         val x = pixelCoordinates.x / TILE_SIZE
         val y = pixelCoordinates.y / TILE_SIZE
 
-        val bounds = getTileBounds(x, y, zoom)
-        val bitmap = tilesCache[TileCoordinates(x, y, zoom)]
-        if (bitmap == null) {
+        val fullKey = cacheKey(x, y, zoom, TileQuality.FULL)
+        val lowKey = cacheKey(x, y, zoom, TileQuality.LOW)
+        val fullBitmap = bitmapCache.get(fullKey)
+        val lowBitmap = bitmapCache.get(lowKey)
+        if (fullBitmap == null && lowBitmap == null) {
             LOGGER.debug("No bitmap tile cached, doing nothing")
             return
         }
 
         LOGGER.debug("Found bitmap for tile {} {} updating...", x, y)
-        val canvas = Canvas(bitmap)
+        if (fullBitmap != null) {
+            val metrics = getTileMetrics(x, y, zoom, TileQuality.FULL)
+            val canvas = Canvas(fullBitmap)
+            drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(coordinates, x, y, zoom), canvas)
+            bytesCache.remove(fullKey)
+        }
+        if (lowBitmap != null) {
+            val metrics = getTileMetrics(x, y, zoom, TileQuality.LOW)
+            val canvas = Canvas(lowBitmap)
+            drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(coordinates, x, y, zoom), canvas)
+            bytesCache.remove(lowKey)
+        }
+    }
 
+    fun setMoving(moving: Boolean) {
+        isMoving = moving
+    }
+
+    fun setTileUpdateListener(listener: ((Int) -> Unit)?) {
+        tileUpdateListener = listener
+    }
+
+    fun getBitmapTile(x: Int, y: Int, zoom: Int, allowAsync: Boolean): Bitmap {
+        val quality = if (isMoving) TileQuality.LOW else TileQuality.FULL
+        if (quality == TileQuality.FULL && allowAsync) {
+            val fullKey = cacheKey(x, y, zoom, TileQuality.FULL)
+            val cachedFull = bitmapCache.get(fullKey)
+            if (cachedFull != null) {
+                tileStats.onBitmapHit()
+                return cachedFull
+            }
+            val lowKey = cacheKey(x, y, zoom, TileQuality.LOW)
+            val cachedLow = bitmapCache.get(lowKey)
+            if (cachedLow != null) {
+                scheduleRender(x, y, zoom, TileQuality.FULL)
+                tileStats.onBitmapHit()
+                return cachedLow
+            }
+        }
+        return getOrRenderBitmap(x, y, zoom, quality, allowAsync = false)
+    }
+
+    private fun getOrRenderBitmap(
+        x: Int,
+        y: Int,
+        zoom: Int,
+        quality: TileQuality,
+        allowAsync: Boolean
+    ): Bitmap {
+        val key = cacheKey(x, y, zoom, quality)
+        val cached = bitmapCache.get(key)
+        if (cached != null) {
+            tileStats.onBitmapHit()
+            return cached
+        }
+        tileStats.onBitmapMiss()
+        if (allowAsync) {
+            scheduleRender(x, y, zoom, quality)
+        }
+        return renderAndCache(x, y, zoom, quality)
+    }
+
+    private fun renderAndCache(x: Int, y: Int, zoom: Int, quality: TileQuality): Bitmap {
+        val startNs = SystemClock.elapsedRealtime() * 1_000_000
+        val bitmap = draw(x, y, zoom, quality)
+        val key = cacheKey(x, y, zoom, quality)
+        bitmapCache.put(key, bitmap)
+        bytesCache.remove(key)
+        tileStats.onRender(SystemClock.elapsedRealtime() * 1_000_000 - startNs)
+        return bitmap
+    }
+
+    private fun getOrCompressBytes(key: TileCacheKey, bitmap: Bitmap): ByteArray {
+        val cached = bytesCache.get(key)
+        if (cached != null) {
+            tileStats.onBytesHit()
+            return cached
+        }
+        tileStats.onBytesMiss()
+        val stream = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
+        val bytes = stream.toByteArray()
+        bytesCache.put(key, bytes)
+        return bytes
+    }
+
+    private fun scheduleRender(x: Int, y: Int, zoom: Int, quality: TileQuality) {
+        val key = cacheKey(x, y, zoom, quality)
+        if (pendingRenders.putIfAbsent(key, true) != null) {
+            return
+        }
+        renderExecutor.execute {
+            try {
+                val bitmap = renderAndCache(x, y, zoom, quality)
+                tileUpdateListener?.invoke(zoom)
+                tileStats.onBackgroundRender(bitmap)
+            } finally {
+                pendingRenders.remove(key)
+            }
+        }
+    }
+
+    private fun getTileMetrics(x: Int, y: Int, zoom: Int, quality: TileQuality): TileMetrics {
+        val key = TileMetricsKey(x, y, zoom, quality.id)
+        val cached = metricsCache.get(key)
+        if (cached != null) {
+            tileStats.onMetricsHit()
+            return cached
+        }
+        tileStats.onMetricsMiss()
+        val bounds = computeTileBounds(x, y, zoom)
+        val passes = if (quality == TileQuality.LOW) 1 else if (zoom < 14) 1 else zoom - 8
         val pixelsMeter = pixelsPerMeter(
             TILE_SIZE,
             LatLng(bounds.southwest.latitude, bounds.southwest.longitude),
             LatLng(bounds.northeast.latitude, bounds.southwest.longitude)
         )
         var radius = (LocationOrder.METERS_RADIUS * 2 * pixelsMeter).toInt()
-        radius = if (radius <= 3) 3 else radius
-        val passes = if (zoom < 14) 1 else zoom - 8
-        drawShadedDisc(radius, passes, latLngToTilePoint(coordinates, x, y, zoom), canvas)
+        radius = if (radius <= RADIUS_SHADE_THRESHOLD) RADIUS_SHADE_THRESHOLD else radius
+        if (quality == TileQuality.LOW) {
+            radius = max(RADIUS_SHADE_THRESHOLD, (radius * LOW_QUALITY_RADIUS_SCALE).toInt())
+        }
+        val enlargedBounds = if (quality == TileQuality.LOW) {
+            bounds
+        } else {
+            val center = bounds.center
+            val diagonal = computeDistanceBetween(bounds.northeast, bounds.southwest) * 2
+            LatLngBounds.Builder()
+                .include(computeOffset(center, diagonal, 0.0))
+                .include(computeOffset(center, diagonal, 90.0))
+                .include(computeOffset(center, diagonal, 180.0))
+                .include(computeOffset(center, diagonal, 270.0))
+                .build()
+        }
+        val metrics = TileMetrics(bounds, enlargedBounds, pixelsMeter, radius, passes)
+        metricsCache.put(key, metrics)
+        return metrics
+    }
+
+    private fun computeTileBounds(x: Int, y: Int, zoom: Int): LatLngBounds {
+        val noTiles = 1 shl zoom
+        val longitudeSpan = 360.0 / noTiles
+        val longitudeMin = -180.0 + x * longitudeSpan
+
+        val mercatorMax = 180 - (y.toDouble() / noTiles) * 360
+        val mercatorMin = 180 - ((y + 1).toDouble() / noTiles) * 360
+        val latitudeMax = toLatitude(mercatorMax)
+        val latitudeMin = toLatitude(mercatorMin)
+
+        return LatLngBounds(
+            LatLng(latitudeMin, longitudeMin),
+            LatLng(latitudeMax, longitudeMin + longitudeSpan)
+        )
+    }
+
+    private fun cacheKey(x: Int, y: Int, zoom: Int, quality: TileQuality): TileCacheKey {
+        val version = exploredVersionByZoom[zoom] ?: 0
+        return TileCacheKey(x, y, zoom, quality.id, version + transparencyVersion)
+    }
+
+    private fun incrementExploredVersion(zoom: Int) {
+        val next = (exploredVersionByZoom[zoom] ?: 0) + 1
+        exploredVersionByZoom[zoom] = next
+    }
+
+    private fun maybeLogStats() {
+        if (tileStats.calls.incrementAndGet() % STATS_LOG_EVERY == 0) {
+            LOGGER.info(tileStats.summary(bitmapCache.size(), bytesCache.size(), metricsCache.size()))
+        }
+    }
+
+    private fun updateOverlayAlpha() {
+        val prefValue = PreferenceManager.getDefaultSharedPreferences(context)
+            .getInt(Preferences.TRANSPARENCY, 120)
+        if (prefValue != lastTransparencyPref) {
+            lastTransparencyPref = prefValue
+            transparencyVersion += 1
+            clearBitmapCaches()
+        }
+        rectPaint.alpha = 255 - prefValue
+    }
+
+    fun onTransparencyChanged() {
+        lastTransparencyPref = Int.MIN_VALUE
+        updateOverlayAlpha()
+    }
+
+    private fun clearBitmapCaches() {
+        bitmapCache.evictAll()
+        bytesCache.evictAll()
+    }
+
+    private class TileStats {
+        val calls = AtomicInteger(0)
+        private val bitmapHits = AtomicLong(0)
+        private val bitmapMisses = AtomicLong(0)
+        private val bytesHits = AtomicLong(0)
+        private val bytesMisses = AtomicLong(0)
+        private val metricsHits = AtomicLong(0)
+        private val metricsMisses = AtomicLong(0)
+        private val renderCount = AtomicLong(0)
+        private val renderNanos = AtomicLong(0)
+        private val backgroundRenders = AtomicLong(0)
+
+        fun onBitmapHit() = bitmapHits.incrementAndGet()
+        fun onBitmapMiss() = bitmapMisses.incrementAndGet()
+        fun onBytesHit() = bytesHits.incrementAndGet()
+        fun onBytesMiss() = bytesMisses.incrementAndGet()
+        fun onMetricsHit() = metricsHits.incrementAndGet()
+        fun onMetricsMiss() = metricsMisses.incrementAndGet()
+        fun onRender(nanos: Long) {
+            renderCount.incrementAndGet()
+            renderNanos.addAndGet(nanos)
+        }
+        fun onBackgroundRender(bitmap: Bitmap) {
+            backgroundRenders.incrementAndGet()
+        }
+        fun summary(bitmapSize: Int, bytesSize: Int, metricsSize: Int): String {
+            val renders = renderCount.get().coerceAtLeast(1)
+            val avgMs = renderNanos.get().toDouble() / renders / 1_000_000.0
+            return "TileStats calls=${calls.get()} bitmapHit=${bitmapHits.get()} bitmapMiss=${bitmapMisses.get()} " +
+                "bytesHit=${bytesHits.get()} bytesMiss=${bytesMisses.get()} metricsHit=${metricsHits.get()} " +
+                "metricsMiss=${metricsMisses.get()} renderAvgMs=${String.format("%.2f", avgMs)} " +
+                "renderCount=${renderCount.get()} bgRender=${backgroundRenders.get()} " +
+                "cacheSizes bitmap=$bitmapSize bytes=$bytesSize metrics=$metricsSize"
+        }
     }
 
     companion object {
         private const val SHADING_PASSES = 15
         const val RADIUS_SHADE_THRESHOLD = 3
         const val TRANSPARENCY = 170
-        const val TILE_SIZE = 128
+        const val TILE_SIZE = 256
+        private const val BITMAP_CACHE_KB = 8192
+        private const val BYTES_CACHE_KB = 4096
+        private const val METRICS_CACHE_SIZE = 512
+        private const val STATS_LOG_EVERY = 300
+        private const val LOW_QUALITY_RADIUS_SCALE = 0.7
         private val LOGGER = LoggerFactory.getLogger(ExploredTileProvider::class.java)
     }
 }

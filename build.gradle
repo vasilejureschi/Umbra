@@ -27,8 +27,8 @@
  */
 
 plugins {
-    id 'com.android.application' version '8.5.2'
-    id 'org.jetbrains.kotlin.android' version '2.0.20'
+    id 'com.android.application'
+//    id 'umbra.methodtiming'
 }
 
 def localProps = new Properties()
@@ -46,13 +46,13 @@ def passwordKey = localProps.getProperty('passwordKey')
 
 android {
     namespace 'org.unchiujar.umbra2'
-    compileSdk 35
-    buildToolsVersion '35.0.0'
+    compileSdk 37
+    buildToolsVersion '37.0.0'
 
     defaultConfig {
         applicationId 'org.unchiujar.umbra2'
-        minSdk 21
-        targetSdk 35
+        minSdk 23
+        targetSdk 37
         versionCode 110
         versionName '0.1.10'
         manifestPlaceholders = [
@@ -119,44 +119,40 @@ android {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
-
-    kotlinOptions {
-        jvmTarget = '17'
-    }
 }
 
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.0'
-    implementation 'androidx.core:core:1.13.1'
-    implementation 'androidx.activity:activity-ktx:1.9.2'
-    implementation 'androidx.fragment:fragment-ktx:1.7.1'
-    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.8.6'
-    implementation 'androidx.lifecycle:lifecycle-service:2.8.6'
-    implementation 'androidx.preference:preference:1.2.1'
-    implementation 'com.google.android.material:material:1.12.0'
-    implementation 'com.google.android.gms:play-services-maps:18.2.0'
+    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.core:core-ktx:1.19.0'
+    implementation 'androidx.activity:activity-ktx:1.13.0'
+    implementation 'androidx.fragment:fragment-ktx:1.8.9'
+    implementation 'androidx.lifecycle:lifecycle-runtime-ktx:2.10.0'
+    implementation 'androidx.lifecycle:lifecycle-service:2.10.0'
+    implementation 'androidx.preference:preference-ktx:1.2.1'
+    implementation 'com.google.android.material:material:1.14.0'
+    implementation 'com.google.android.gms:play-services-maps:20.0.0'
+    implementation 'org.osmdroid:osmdroid-android:6.1.20'
     implementation 'com.google.android.gms:play-services-location:21.3.0'
-    implementation 'com.google.maps.android:android-maps-utils:3.8.2'
+    implementation 'com.google.maps.android:android-maps-utils:4.4.0'
     implementation 'com.j256.ormlite:ormlite-android:6.1'
-    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.0.20'
-    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0'
-    implementation 'org.slf4j:slf4j-api:1.7.36'
-    implementation 'com.github.tony19:logback-android-core:1.1.1-3'
-    implementation 'com.github.tony19:logback-android-classic:1.1.1-3'
+    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0'
+    implementation 'org.slf4j:slf4j-api:2.0.18'
+    implementation 'com.github.tony19:logback-android-core:1.1.1-6'
+    implementation 'com.github.tony19:logback-android-classic:1.1.1-6'
 
     testImplementation 'junit:junit:4.13.2'
-    testImplementation 'org.hamcrest:hamcrest:2.2'
-    testImplementation 'org.robolectric:robolectric:4.14.1'
-    testImplementation 'androidx.test:core:1.6.1'
-    testImplementation 'androidx.test:runner:1.6.2'
+    testImplementation 'org.hamcrest:hamcrest:3.0'
+    testImplementation 'org.robolectric:robolectric:4.16.1'
+    testImplementation 'androidx.test:core:1.7.0'
+    testImplementation 'androidx.test:runner:1.7.0'
 
-    androidTestImplementation 'androidx.test:runner:1.6.2'
-    androidTestImplementation 'androidx.test:rules:1.6.1'
-    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
-    androidTestImplementation 'androidx.test.espresso:espresso-core:3.6.1'
-    androidTestImplementation 'androidx.test.espresso:espresso-intents:3.6.1'
-    androidTestImplementation 'androidx.test.espresso:espresso-idling-resource:3.6.1'
+    androidTestImplementation 'androidx.test:runner:1.7.0'
+    androidTestImplementation 'androidx.test:rules:1.7.0'
+    androidTestImplementation 'androidx.test.ext:junit:1.3.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-core:3.7.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-intents:3.7.0'
+    androidTestImplementation 'androidx.test.espresso:espresso-idling-resource:3.7.0'
     androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
-    androidTestImplementation 'androidx.test:core:1.6.1'
-    androidTestUtil 'androidx.test:orchestrator:1.5.1'
+    androidTestImplementation 'androidx.test:core:1.7.0'
+    androidTestUtil 'androidx.test:orchestrator:1.6.1'
 }

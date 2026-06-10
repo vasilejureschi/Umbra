@@ -1,0 +1,30 @@
+plugins {
+    id 'org.jetbrains.kotlin.jvm' version '2.4.0'
+    id 'java-gradle-plugin'
+}
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
+    }
+}
+
+repositories {
+    google()
+    mavenCentral()
+    gradlePluginPortal()
+}
+
+dependencies {
+    implementation 'com.android.tools.build:gradle:9.1.0'
+    implementation 'org.ow2.asm:asm:9.10.1'
+    implementation 'org.ow2.asm:asm-commons:9.10.1'
+}
+
+gradlePlugin {
+    plugins {
+        umbraMethodTiming {
+            id = 'umbra.methodtiming'
+            implementationClass = 'org.unchiujar.umbra2.build.MethodTimingPlugin'
+        }
+    }
+}

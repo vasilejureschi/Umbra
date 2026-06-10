@@ -29,6 +29,8 @@
 package org.unchiujar.umbra2.activities
 
 import android.Manifest
+import android.Manifest.permission.ACCESS_COARSE_LOCATION
+import android.Manifest.permission.ACCESS_FINE_LOCATION
 import android.app.AlertDialog
 import android.app.Dialog
 import android.app.ProgressDialog
@@ -39,15 +41,19 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
+import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Message
 import android.os.Messenger
 import android.os.RemoteException
+import android.os.SystemClock
 import android.preference.PreferenceManager
 import android.view.Menu
 import android.view.MenuInflater
@@ -84,12 +90,24 @@ import org.unchiujar.umbra2.databinding.MainBinding
 import org.unchiujar.umbra2.io.GpxImporter
 import org.unchiujar.umbra2.overlays.CustomUrlProvider
 import org.unchiujar.umbra2.overlays.ExploredTileProvider
+import org.unchiujar.umbra2.overlays.HttpTileProvider
+import org.unchiujar.umbra2.overlays.OsmExploredTileProvider
 import org.unchiujar.umbra2.services.LocationService
 import org.unchiujar.umbra2.testing.UmbraIdling
 import org.unchiujar.umbra2.testing.UmbraTestHooks
 import org.xml.sax.SAXException
 import java.io.IOException
 import javax.xml.parsers.ParserConfigurationException
+import org.osmdroid.config.Configuration
+import org.osmdroid.events.MapListener
+import org.osmdroid.events.ScrollEvent
+import org.osmdroid.events.ZoomEvent
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.TilesOverlay
+import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
+import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 
 class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private lateinit var binding: MainBinding
@@ -102,12 +120,30 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private var service: Messenger? = null
     private var isBound = false
     private val messenger = Messenger(IncomingHandler())
+    private val useGoogleMaps = false
     private var map: GoogleMap? = null
+    private var mapView: MapView? = null
     private var overlaySwitch = false
     private var mapOverlay: TileOverlayOptions? = null
     private var provider: ExploredTileProvider? = null
     private var topOverlay: TileOverlay? = null
     private var bottomOverlay: TileOverlay? = null
+    private var osmOverlayFront: TilesOverlay? = null
+    private var osmOverlayBack: TilesOverlay? = null
+    private var osmTileProviderFront: OsmExploredTileProvider? = null
+    private var osmTileProviderBack: OsmExploredTileProvider? = null
+    private var osmProviderFront: ExploredTileProvider? = null
+    private var osmProviderBack: ExploredTileProvider? = null
+    private var locationOverlay: MyLocationNewOverlay? = null
+    private var showFogOverlay = true
+    private var lastOsmUpdateMs = 0L
+    private var lastOsmZoom: Int? = null
+    private var osmUpdateScheduled = false
+    private var osmSwapPending = false
+    private var osmIsMoving = false
+    private val osmUpdateRunnable = Runnable { performOsmUpdate(false) }
+    private val osmMovingResetRunnable = Runnable { setOsmMoving(false) }
+    private val osmSwapRunnable = Runnable { completeOsmSwap() }
     private var menu: Menu? = null
     private var restoredLat: Double? = null
     private var restoredLong: Double? = null
@@ -118,11 +154,30 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private var currentLat = 0.0
     private var currentLong = 0.0
     private var currentAccuracy = 0.0
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val osmDebugLines = ArrayDeque<String>()
 
     private val prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         LOGGER.debug("Settings changed {} key {}", settings, key)
         drive = settings.getBoolean(Preferences.DRIVE_MODE, false)
         notificationEnabled = settings.getBoolean(Preferences.NOTIFICATION, true)
+        if (key == Preferences.TRANSPARENCY) {
+            handleTransparencyChange()
+        }
+    }
+
+    private val osmMapListener = object : MapListener {
+        override fun onScroll(event: ScrollEvent): Boolean {
+            setOsmMoving(true)
+            scheduleOsmUpdate(false)
+            return false
+        }
+
+        override fun onZoom(event: ZoomEvent): Boolean {
+            setOsmMoving(true)
+            scheduleOsmUpdate(false)
+            return false
+        }
     }
 
     private val connection = object : ServiceConnection {
@@ -151,17 +206,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         wiggleLayers()
     }
 
-    private val locationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[Manifest.permission.ACCESS_FINE_LOCATION] == true ||
-            result[Manifest.permission.ACCESS_COARSE_LOCATION] == true
-        ) {
-            enableMyLocationIfPermitted()
-            configureInitialCamera()
-            startLocationUpdates()
-        }
-    }
+
 
     private val backgroundLocationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -188,30 +233,63 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         binding.toolbar.setLogo(R.drawable.icon)
         binding.checkFullscreen.setOnClickListener { disableFullscreen(it) }
 
-        val mapFragment = supportFragmentManager.findFragmentById(R.id.map) as? SupportMapFragment
-        if (!UmbraTestHooks.skipMapInit) {
-            mapFragment?.getMapAsync(this)
-        }
+        recorder = (application as UmbraApplication).cache
 
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
+
+        if (!UmbraTestHooks.skipMapInit) {
+            if (useGoogleMaps) {
+                val mapFragment = supportFragmentManager.findFragmentById(R.id.map) as? SupportMapFragment
+                mapFragment?.getMapAsync(this)
+            } else {
+                setupOsmMap()
+            }
+        }
 
         locationServiceIntent = Intent(this, LocationService::class.java).apply {
             action = SERVICE_INTENT_NAME
         }
-        if (!UmbraTestHooks.skipLocationService) {
-            ContextCompat.startForegroundService(this, locationServiceIntent)
-        }
 
         ensureNotificationPermission()
 
-        recorder = (application as UmbraApplication).cache
         checkConnectivity()
         if (!UmbraTestHooks.skipRateDialog) {
             askForStars()
         }
     }
 
+    private fun hasLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, ACCESS_FINE_LOCATION) ==
+                PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(this, ACCESS_COARSE_LOCATION) ==
+                PERMISSION_GRANTED
+
+    private fun startLocationServiceIfPermitted() {
+        if (UmbraTestHooks.skipLocationService) return
+        if (!hasLocationPermission()) return
+        ContextCompat.startForegroundService(this, locationServiceIntent)
+    }
+
+    private fun setupOsmMap() {
+        Configuration.getInstance().load(applicationContext, PreferenceManager.getDefaultSharedPreferences(this))
+        Configuration.getInstance().userAgentValue = applicationContext.packageName
+        val mapView = binding.map as? MapView ?: return
+        this.mapView = mapView
+        mapView.setTileSource(TileSourceFactory.MAPNIK)
+        mapView.setMultiTouchControls(true)
+        mapView.setBuiltInZoomControls(false)
+        mapView.addMapListener(osmMapListener)
+        binding.osmDebug.setOnClickListener {
+            toggleFogOverlay()
+        }
+        configureInitialCamera()
+        refreshTileOverlays()
+    }
+
     override fun onMapReady(googleMap: GoogleMap) {
+        if (!useGoogleMaps) {
+            return
+        }
         map = googleMap
         map?.apply {
             mapType = GoogleMap.MAP_TYPE_NONE
@@ -219,6 +297,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
             uiSettings.isCompassEnabled = false
             setOnCameraIdleListener(cameraListener)
         }
+        refreshTileOverlays()
         enableMyLocationIfPermitted()
         configureInitialCamera()
         if (!UmbraTestHooks.skipLocationUpdates) {
@@ -230,54 +309,99 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         if (UmbraTestHooks.skipLocationUpdates) {
             return
         }
-        val currentMap = map ?: return
-        if (restoredLat != null && restoredLong != null && restoredZoom != null) {
-            val cameraPosition = CameraPosition.Builder()
-                .zoom(restoredZoom!!)
-                .target(LatLng(restoredLat!!, restoredLong!!))
-                .build()
-            currentMap.animateCamera(CameraUpdateFactory.newCameraPosition(cameraPosition))
-            return
-        }
-        if (!hasLocationPermission()) {
-            return
-        }
-        fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
-            if (location != null) {
-                currentMap.animateCamera(
-                    CameraUpdateFactory.newLatLngZoom(
-                        LatLng(location.latitude, location.longitude),
-                        INITIAL_ZOOM.toFloat()
+        if (useGoogleMaps) {
+            val currentMap = map ?: return
+            if (restoredLat != null && restoredLong != null && restoredZoom != null) {
+                val cameraPosition = CameraPosition.Builder()
+                    .zoom(restoredZoom!!)
+                    .target(LatLng(restoredLat!!, restoredLong!!))
+                    .build()
+                currentMap.animateCamera(CameraUpdateFactory.newCameraPosition(cameraPosition))
+                return
+            }
+            if (!hasLocationPermission()) {
+                return
+            }
+            fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
+                if (location != null) {
+                    currentMap.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(location.latitude, location.longitude),
+                            INITIAL_ZOOM.toFloat()
+                        )
                     )
-                )
+                }
+            }
+        } else {
+            val currentMapView = mapView ?: return
+            if (restoredLat != null && restoredLong != null && restoredZoom != null) {
+                currentMapView.controller.setZoom(restoredZoom!!.toDouble())
+                currentMapView.controller.setCenter(GeoPoint(restoredLat!!, restoredLong!!))
+                return
+            }
+            if (!hasLocationPermission()) {
+                currentMapView.controller.setZoom(DEFAULT_NO_LOCATION_ZOOM.toDouble())
+                currentMapView.controller.setCenter(GeoPoint(0.0, 0.0))
+                return
+            }
+            fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
+                if (location != null) {
+                    currentMapView.controller.setZoom(INITIAL_ZOOM.toDouble())
+                    currentMapView.controller.setCenter(GeoPoint(location.latitude, location.longitude))
+                } else {
+                    currentMapView.controller.setZoom(DEFAULT_NO_LOCATION_ZOOM.toDouble())
+                    currentMapView.controller.setCenter(GeoPoint(0.0, 0.0))
+                }
             }
         }
     }
 
     private fun enableMyLocationIfPermitted() {
-        val currentMap = map ?: return
         if (hasLocationPermission()) {
-            currentMap.isMyLocationEnabled = true
+            if (useGoogleMaps) {
+                val currentMap = map ?: return
+                currentMap.isMyLocationEnabled = true
+            } else {
+                val currentMapView = mapView ?: return
+                if (locationOverlay == null) {
+                    locationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), currentMapView)
+                    locationOverlay?.enableMyLocation()
+                    currentMapView.overlays.add(locationOverlay)
+                } else {
+                    locationOverlay?.enableMyLocation()
+                }
+            }
             if (UmbraTestHooks.skipLocationUpdates) {
                 return
             }
             requestBackgroundLocationPermissionIfNeeded()
+            startLocationServiceIfPermitted()
             startLocationUpdates()
         } else {
             requestLocationPermissions()
         }
     }
 
-    private fun hasLocationPermission(): Boolean {
-        return ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
-            PackageManager.PERMISSION_GRANTED
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        if (result[ACCESS_FINE_LOCATION] == true ||
+            result[ACCESS_COARSE_LOCATION] == true
+        ) {
+            enableMyLocationIfPermitted()
+            configureInitialCamera()
+            startLocationUpdates()
+            startLocationServiceIfPermitted()
+            doBindService()
+        }
     }
+
 
     private fun requestLocationPermissions() {
         locationPermissionLauncher.launch(
             arrayOf(
-                Manifest.permission.ACCESS_FINE_LOCATION,
-                Manifest.permission.ACCESS_COARSE_LOCATION
+                ACCESS_FINE_LOCATION,
+                ACCESS_COARSE_LOCATION
             )
         )
     }
@@ -288,7 +412,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
         val permission = "android.permission.ACCESS_BACKGROUND_LOCATION"
         if (ContextCompat.checkSelfPermission(this, permission) ==
-            PackageManager.PERMISSION_GRANTED
+            PERMISSION_GRANTED
         ) {
             return
         }
@@ -301,7 +425,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
         val permission = "android.permission.POST_NOTIFICATIONS"
         if (ContextCompat.checkSelfPermission(this, permission) ==
-            PackageManager.PERMISSION_GRANTED
+            PERMISSION_GRANTED
         ) {
             return
         }
@@ -411,10 +535,23 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putDouble(BUNDLE_ACCURACY, currentAccuracy)
-        outState.putDouble(BUNDLE_LATITUDE, currentLat)
-        outState.putDouble(BUNDLE_LONGITUDE, currentLong)
-        map?.let {
-            outState.putFloat(BUNDLE_ZOOM, it.cameraPosition.zoom)
+        if (useGoogleMaps) {
+            outState.putDouble(BUNDLE_LATITUDE, currentLat)
+            outState.putDouble(BUNDLE_LONGITUDE, currentLong)
+            map?.let {
+                outState.putFloat(BUNDLE_ZOOM, it.cameraPosition.zoom)
+            }
+        } else {
+            val currentMapView = mapView
+            val center = currentMapView?.mapCenter
+            if (center != null) {
+                outState.putDouble(BUNDLE_LATITUDE, center.latitude)
+                outState.putDouble(BUNDLE_LONGITUDE, center.longitude)
+                outState.putFloat(BUNDLE_ZOOM, currentMapView.zoomLevelDouble.toFloat())
+            } else {
+                outState.putDouble(BUNDLE_LATITUDE, currentLat)
+                outState.putDouble(BUNDLE_LONGITUDE, currentLong)
+            }
         }
         super.onSaveInstanceState(outState)
     }
@@ -426,36 +563,19 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
 
     override fun onResume() {
         super.onResume()
+        mapView?.onResume()
         configureToolbar()
         loadFileFromIntent()
-        map?.setOnCameraIdleListener(cameraListener)
+        if (useGoogleMaps) {
+            map?.setOnCameraIdleListener(cameraListener)
+        }
         loadProgress?.cancel()
         LOGGER.debug("onResume completed.")
         doBindService()
         if (!UmbraTestHooks.skipLocationUpdates) {
-            startLocationUpdates()
+            enableMyLocationIfPermitted()
         }
-
-        val currentMap = map ?: return
-        currentMap.clear()
-
-        val tilesUrl = PreferenceManager.getDefaultSharedPreferences(this)
-            .getString(TILE_SOURCE, "http://otile2.mqcdn.com/tiles/1.0.0/map/{z}/{x}/{y}.png")
-        val urlProvider = CustomUrlProvider(ExploredTileProvider.TILE_SIZE, ExploredTileProvider.TILE_SIZE, tilesUrl!!)
-        mapOverlay = TileOverlayOptions().tileProvider(urlProvider).zIndex(MIDDLE.toFloat())
-        currentMap.addTileOverlay(mapOverlay!!)
-
-        val opts = TileOverlayOptions()
-        val exploredProvider = ExploredTileProvider(this)
-        provider = exploredProvider
-        opts.fadeIn(false).tileProvider(exploredProvider).zIndex(FRONT.toFloat())
-        topOverlay = currentMap.addTileOverlay(opts)
-
-        val backOpts = TileOverlayOptions()
-        backOpts.fadeIn(false).tileProvider(exploredProvider).zIndex(BACK.toFloat())
-        bottomOverlay = currentMap.addTileOverlay(backOpts)
-
-        redrawOverlay()
+        refreshTileOverlays()
 
         if (isBound) {
             sendMessage(if (drive) LocationService.MSG_DRIVE else LocationService.MSG_WALK)
@@ -477,6 +597,248 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         // NO-OP: toolbar visibility handles fullscreen layout
     }
 
+    private fun refreshTileOverlays() {
+        val tilesUrl = PreferenceManager.getDefaultSharedPreferences(this)
+            .getString(TILE_SOURCE, "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        updateAttribution(tilesUrl)
+        if (useGoogleMaps) {
+            val currentMap = map ?: return
+            currentMap.clear()
+
+            val urlProvider = createTileProvider(tilesUrl)
+            mapOverlay = TileOverlayOptions().tileProvider(urlProvider).zIndex(MIDDLE.toFloat())
+            currentMap.addTileOverlay(mapOverlay!!)
+            if (tilesUrl?.contains("openstreetmap.org", ignoreCase = true) == true) {
+                appendOsmDebug("OSM overlay added")
+            }
+
+            val exploredProvider = ExploredTileProvider(this)
+            provider = exploredProvider
+
+            val opts = TileOverlayOptions()
+            opts.fadeIn(false).tileProvider(exploredProvider).zIndex(FRONT.toFloat())
+            topOverlay = currentMap.addTileOverlay(opts)
+
+            val backOpts = TileOverlayOptions()
+            backOpts.fadeIn(false).tileProvider(exploredProvider).zIndex(BACK.toFloat())
+            bottomOverlay = currentMap.addTileOverlay(backOpts)
+
+            redrawOverlay()
+        } else {
+            val currentMapView = mapView ?: return
+            currentMapView.setTileSource(TileSourceFactory.MAPNIK)
+            currentMapView.overlays.clear()
+
+            val frontProvider = osmProviderFront ?: ExploredTileProvider(this).also { osmProviderFront = it }
+            val backProvider = osmProviderBack ?: ExploredTileProvider(this).also { osmProviderBack = it }
+            osmProviderFront = frontProvider
+            osmProviderBack = backProvider
+            configureOsmProviderListeners()
+
+            val frontTileProvider = osmTileProviderFront ?: OsmExploredTileProvider(this, frontProvider)
+            val backTileProvider = osmTileProviderBack ?: OsmExploredTileProvider(this, backProvider)
+            osmTileProviderFront = frontTileProvider
+            osmTileProviderBack = backTileProvider
+
+            val frontOverlay = osmOverlayFront ?: TilesOverlay(frontTileProvider, this)
+            val backOverlay = osmOverlayBack ?: TilesOverlay(backTileProvider, this)
+            osmOverlayFront = frontOverlay
+            osmOverlayBack = backOverlay
+
+            applyOsmOverlayVisibility()
+            appendOsmDebug("OSM overlay ${if (showFogOverlay) "on" else "off"}")
+            scheduleOsmUpdate(true)
+            currentMapView.invalidate()
+        }
+    }
+
+    private fun updateAttribution(tilesUrl: String?) {
+        val isOsm = tilesUrl?.contains("openstreetmap.org", ignoreCase = true) == true
+        binding.osmAttribution.visibility = if (isOsm) View.VISIBLE else View.GONE
+        binding.osmDebug.visibility = if (isOsm) View.VISIBLE else View.GONE
+        if (!isOsm) {
+            osmDebugLines.clear()
+            binding.osmDebug.text = ""
+        } else if (binding.osmDebug.text.isNullOrBlank()) {
+            binding.osmDebug.text = "OSM debug: waiting for tiles...\nTap to toggle fog overlay"
+        }
+    }
+
+    private fun createTileProvider(tilesUrl: String?): com.google.android.gms.maps.model.TileProvider {
+        val url = tilesUrl ?: "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+        val isOsm = url.contains("openstreetmap.org", ignoreCase = true)
+        return if (isOsm) {
+            appendOsmDebug("OSM source: $url")
+            HttpTileProvider(
+                BASE_TILE_SIZE,
+                BASE_TILE_SIZE,
+                url,
+                "Umbra/0.1.10 (https://github.com/unchiujar/Umbra)"
+            ) { status ->
+                mainHandler.post {
+                    appendOsmDebug(status)
+                }
+            }
+        } else {
+            CustomUrlProvider(BASE_TILE_SIZE, BASE_TILE_SIZE, url)
+        }
+    }
+
+    private fun appendOsmDebug(message: String) {
+        if (osmDebugLines.size >= 4) {
+            osmDebugLines.removeFirst()
+        }
+        osmDebugLines.addLast(message)
+        binding.osmDebug.text = osmDebugLines.joinToString("\n")
+    }
+
+    private fun toggleFogOverlay() {
+        if (useGoogleMaps) {
+            return
+        }
+        showFogOverlay = !showFogOverlay
+        applyOsmOverlayVisibility()
+        appendOsmDebug("OSM overlay ${if (showFogOverlay) "on" else "off"}")
+    }
+
+    private fun applyOsmOverlayVisibility() {
+        val currentMapView = mapView ?: return
+        val frontOverlay = osmOverlayFront
+        val backOverlay = osmOverlayBack
+        if (frontOverlay != null) {
+            currentMapView.overlays.remove(frontOverlay)
+        }
+        if (backOverlay != null) {
+            currentMapView.overlays.remove(backOverlay)
+        }
+        if (locationOverlay != null && !currentMapView.overlays.contains(locationOverlay)) {
+            currentMapView.overlays.add(locationOverlay)
+        }
+        if (showFogOverlay) {
+            if (backOverlay != null) {
+                currentMapView.overlays.add(backOverlay)
+            }
+            if (frontOverlay != null) {
+                currentMapView.overlays.add(frontOverlay)
+            }
+        }
+    }
+
+    private fun scheduleOsmUpdate(force: Boolean) {
+        if (useGoogleMaps) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        val elapsed = now - lastOsmUpdateMs
+        if (force || elapsed >= OSM_UPDATE_INTERVAL_MS) {
+            performOsmUpdate(force)
+            return
+        }
+        if (!osmUpdateScheduled) {
+            osmUpdateScheduled = true
+            val delay = (OSM_UPDATE_INTERVAL_MS - elapsed).coerceAtLeast(0L)
+            mainHandler.postDelayed(osmUpdateRunnable, delay)
+        }
+    }
+
+    private fun performOsmUpdate(force: Boolean) {
+        osmUpdateScheduled = false
+        val currentMapView = mapView ?: return
+        val zoom = currentMapView.zoomLevelDouble.toInt()
+        val zoomChanged = lastOsmZoom == null || lastOsmZoom != zoom
+        if (!force && !zoomChanged) {
+            val elapsed = SystemClock.elapsedRealtime() - lastOsmUpdateMs
+            if (elapsed < OSM_UPDATE_INTERVAL_MS) {
+                return
+            }
+        }
+        lastOsmZoom = zoom
+        lastOsmUpdateMs = SystemClock.elapsedRealtime()
+        val frontProvider = osmProviderFront
+        val backProvider = osmProviderBack
+        if (osmIsMoving || frontProvider == null || backProvider == null) {
+            if (frontProvider != null) {
+                updateExploredForZoom(zoom, frontProvider)
+            }
+            currentMapView.invalidate()
+            return
+        }
+        updateExploredForZoom(zoom, backProvider)
+        osmSwapPending = true
+        requestOsmSwap()
+        currentMapView.invalidate()
+    }
+
+    private fun setOsmMoving(moving: Boolean) {
+        osmIsMoving = moving
+        val frontProvider = osmProviderFront
+        val backProvider = osmProviderBack
+        if (frontProvider != null) {
+            frontProvider.setMoving(moving)
+        }
+        if (backProvider != null) {
+            backProvider.setMoving(false)
+        }
+        if (moving) {
+            mainHandler.removeCallbacks(osmMovingResetRunnable)
+            mainHandler.postDelayed(osmMovingResetRunnable, OSM_MOVING_IDLE_MS)
+        } else {
+            scheduleOsmUpdate(true)
+        }
+    }
+
+    private fun requestOsmSwap() {
+        if (!osmSwapPending) {
+            return
+        }
+        mainHandler.removeCallbacks(osmSwapRunnable)
+        mainHandler.postDelayed(osmSwapRunnable, OSM_SWAP_DELAY_MS)
+    }
+
+    private fun completeOsmSwap() {
+        if (!osmSwapPending) {
+            return
+        }
+        osmSwapPending = false
+        val frontProvider = osmProviderFront
+        val backProvider = osmProviderBack
+        val frontOverlay = osmOverlayFront
+        val backOverlay = osmOverlayBack
+        if (frontProvider == null || backProvider == null || frontOverlay == null || backOverlay == null) {
+            return
+        }
+        osmProviderFront = backProvider
+        osmProviderBack = frontProvider
+        osmOverlayFront = backOverlay
+        osmOverlayBack = frontOverlay
+        configureOsmProviderListeners()
+        applyOsmOverlayVisibility()
+        mapView?.invalidate()
+    }
+
+    private fun configureOsmProviderListeners() {
+        osmProviderFront?.setTileUpdateListener {
+            mainHandler.post { mapView?.invalidate() }
+        }
+        osmProviderBack?.setTileUpdateListener {
+            requestOsmSwap()
+        }
+    }
+
+    private fun handleTransparencyChange() {
+        if (useGoogleMaps) {
+            provider?.onTransparencyChanged()
+            topOverlay?.clearTileCache()
+            bottomOverlay?.clearTileCache()
+            redrawOverlay()
+        } else {
+            osmProviderFront?.onTransparencyChanged()
+            osmProviderBack?.onTransparencyChanged()
+            scheduleOsmUpdate(true)
+            mapView?.invalidate()
+        }
+    }
+
     fun disableFullscreen(view: View) {
         view.visibility = View.GONE
         PreferenceManager.getDefaultSharedPreferences(this).edit {
@@ -486,6 +848,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     override fun onPause() {
+        mapView?.onPause()
         super.onPause()
         stopLocationUpdates()
         doUnbindService()
@@ -533,35 +896,54 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun redrawOverlay() {
-        updateExplored()
-        if (!overlaySwitch) {
-            bottomOverlay?.zIndex = FRONT.toFloat()
-            topOverlay?.zIndex = BACK.toFloat()
-            topOverlay?.clearTileCache()
+        if (useGoogleMaps) {
+            updateExplored()
+            if (!overlaySwitch) {
+                bottomOverlay?.zIndex = FRONT.toFloat()
+                topOverlay?.zIndex = BACK.toFloat()
+                topOverlay?.clearTileCache()
+            } else {
+                topOverlay?.zIndex = FRONT.toFloat()
+                bottomOverlay?.zIndex = BACK.toFloat()
+                bottomOverlay?.clearTileCache()
+            }
+            overlaySwitch = !overlaySwitch
         } else {
-            topOverlay?.zIndex = FRONT.toFloat()
-            bottomOverlay?.zIndex = BACK.toFloat()
-            bottomOverlay?.clearTileCache()
+            scheduleOsmUpdate(true)
         }
-        overlaySwitch = !overlaySwitch
     }
 
     private fun wiggleLayers() {
-        if (overlaySwitch) {
-            bottomOverlay?.zIndex = FRONT.toFloat()
-            mapOverlay?.zIndex(MIDDLE.toFloat())
-            topOverlay?.zIndex = BACK.toFloat()
-        } else {
-            topOverlay?.zIndex = FRONT.toFloat()
-            mapOverlay?.zIndex(MIDDLE.toFloat())
-            bottomOverlay?.zIndex = BACK.toFloat()
+        if (useGoogleMaps) {
+            if (overlaySwitch) {
+                bottomOverlay?.zIndex = FRONT.toFloat()
+                mapOverlay?.zIndex(MIDDLE.toFloat())
+                topOverlay?.zIndex = BACK.toFloat()
+            } else {
+                topOverlay?.zIndex = FRONT.toFloat()
+                mapOverlay?.zIndex(MIDDLE.toFloat())
+                bottomOverlay?.zIndex = BACK.toFloat()
+            }
         }
     }
 
     private fun updateExplored() {
-        val currentMap = map ?: return
+        if (!useGoogleMaps) {
+            scheduleOsmUpdate(true)
+            return
+        }
         val currentProvider = provider ?: return
-        currentProvider.setExplored(recorder.selectAll(), currentMap.cameraPosition.zoom.toInt())
+        val currentMap = map ?: return
+        updateExploredForZoom(currentMap.cameraPosition.zoom.toInt())
+    }
+
+    private fun updateExploredForZoom(zoom: Int) {
+        val currentProvider = provider ?: return
+        currentProvider.setExplored(recorder.selectAll(), zoom)
+    }
+
+    private fun updateExploredForZoom(zoom: Int, targetProvider: ExploredTileProvider) {
+        targetProvider.setExplored(recorder.selectAll(), zoom)
     }
 
     private fun startLocationUpdates() {
@@ -575,16 +957,24 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                     val updateCamera = PreferenceManager.getDefaultSharedPreferences(this@FogOfExplore)
                         .getBoolean(Preferences.ANIMATE, false)
                     if (updateCamera) {
-                        val cameraPosition = map?.cameraPosition ?: return
-                        val cameraUpdate = CameraUpdateFactory.newCameraPosition(
-                            CameraPosition(
-                                LatLng(location.latitude, location.longitude),
-                                cameraPosition.zoom,
-                                cameraPosition.tilt,
-                                cameraPosition.bearing
+                        if (useGoogleMaps) {
+                            val cameraPosition = map?.cameraPosition ?: return
+                            val cameraUpdate = CameraUpdateFactory.newCameraPosition(
+                                CameraPosition(
+                                    LatLng(location.latitude, location.longitude),
+                                    cameraPosition.zoom,
+                                    cameraPosition.tilt,
+                                    cameraPosition.bearing
+                                )
                             )
-                        )
-                        map?.animateCamera(cameraUpdate)
+                            map?.animateCamera(cameraUpdate)
+                        } else {
+                            val currentMapView = mapView ?: return
+                            currentMapView.controller.animateTo(GeoPoint(location.latitude, location.longitude))
+                        }
+                    }
+                    if (!useGoogleMaps) {
+                        scheduleOsmUpdate(false)
                     }
                 }
             }
@@ -649,9 +1039,8 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun doBindService() {
-        if (UmbraTestHooks.skipLocationService) {
-            return
-        }
+        if (UmbraTestHooks.skipLocationService) return
+        if (!hasLocationPermission()) return
         bindService(locationServiceIntent, connection, Context.BIND_AUTO_CREATE)
         LOGGER.debug("Binding to location service")
     }
@@ -706,6 +1095,11 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         const val SERVICE_INTENT_NAME = "org.unchiujar.umbra2.LocationService"
 
         private const val INITIAL_ZOOM = 17
+        private const val BASE_TILE_SIZE = 256
+        private const val DEFAULT_NO_LOCATION_ZOOM = 12
+        private const val OSM_UPDATE_INTERVAL_MS = 350L
+        private const val OSM_MOVING_IDLE_MS = 300L
+        private const val OSM_SWAP_DELAY_MS = 120L
         private const val BUNDLE_ACCURACY = "org.unchiujar.umbra.accuracy"
         private const val BUNDLE_LATITUDE = "org.unchiujar.umbra.latitude"
         private const val BUNDLE_LONGITUDE = "org.unchiujar.umbra.longitude"

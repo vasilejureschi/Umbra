@@ -28,6 +28,7 @@
 
 package org.unchiujar.umbra2.services
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -50,6 +51,7 @@ import android.os.PowerManager
 import android.os.RemoteException
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.PermissionChecker
 import org.slf4j.LoggerFactory
 import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.activities.FogOfExplore
@@ -215,11 +217,19 @@ class LocationService : Service() {
     private fun setOnScreenState() {
         onScreen = true
         stopBackoff()
-        val network = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-        val gps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
-        val toSend = gps ?: network
-        if (toSend != null) {
-            sendLocation(toSend)
+        if (hasLocationPermission()) {
+            try {
+                val network = locationManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+                val gps = locationManager.getLastKnownLocation(LocationManager.GPS_PROVIDER)
+                val toSend = gps ?: network
+                if (toSend != null) {
+                    sendLocation(toSend)
+                }
+            } catch (e: SecurityException) {
+                LOGGER.warn("Missing location permissions for last known location", e)
+            }
+        } else {
+            LOGGER.warn("Missing location permissions for last known location")
         }
         safeRequestLocationUpdates(SCREEN_ON_UPDATE_INTERVAL, SCREEN_ON_UPDATE_DISTANCE)
     }
@@ -329,6 +339,10 @@ class LocationService : Service() {
     }
 
     private fun safeRequestLocationUpdates(intervalMillis: Long, distanceMeters: Long) {
+        if (!hasLocationPermission()) {
+            LOGGER.warn("Missing location permissions")
+            return
+        }
         try {
             locationManager.requestLocationUpdates(
                 LocationManager.GPS_PROVIDER,
@@ -339,6 +353,17 @@ class LocationService : Service() {
         } catch (e: SecurityException) {
             LOGGER.warn("Missing location permissions", e)
         }
+    }
+
+    private fun hasLocationPermission(): Boolean {
+        return PermissionChecker.checkSelfPermission(
+            this,
+            Manifest.permission.ACCESS_FINE_LOCATION
+        ) == PermissionChecker.PERMISSION_GRANTED ||
+            PermissionChecker.checkSelfPermission(
+                this,
+                Manifest.permission.ACCESS_COARSE_LOCATION
+            ) == PermissionChecker.PERMISSION_GRANTED
     }
 
     companion object {

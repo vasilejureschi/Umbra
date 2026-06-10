@@ -1,3 +1,6 @@
+gradle.properties
+.idea/
+.buildSrc/.errors/
 build/
 avd/
 android-sdk/
