@@ -163,7 +163,7 @@ class VisitedAreaCache(private val context: Context) : ExploredProvider {
                     val location = msg.obj as? Location
                     if (location != null) {
                         LOGGER.debug("Location received", location)
-                        if (location.accuracy < LocationOrder.METERS_RADIUS * 5) {
+                        if (location.accuracy < LocationOrder.METERS_RADIUS / 2) {
                             val size = insert(ApproximateLocation(location))
                             LOGGER.debug("New tree size is {}", size)
                         }
