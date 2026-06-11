@@ -91,7 +91,7 @@
                     android:id="@+id/hud_place"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="@string/app_name"
+                    android:visibility="gone"
                     android:textColor="@color/night_text_primary"
                     android:textSize="13sp"
                     android:textStyle="bold"

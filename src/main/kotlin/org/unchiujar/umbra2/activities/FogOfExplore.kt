@@ -47,6 +47,7 @@ import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RadialGradient
 import android.graphics.Shader
+import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -86,8 +87,10 @@ import com.google.android.gms.maps.model.LatLng
 import com.google.android.gms.maps.model.TileOverlay
 import com.google.android.gms.maps.model.TileOverlayOptions
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.backend.ExploredProvider
@@ -146,6 +149,10 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private var showFogOverlay = true
     private var lastOsmUpdateMs = 0L
     private var lastHudAreaUpdateMs = 0L
+    private var lastGeocodeLat = Double.NaN
+    private var lastGeocodeLong = Double.NaN
+    private var lastGeocodeMs = 0L
+    private var geocodeInFlight = false
     private var lastOsmZoom: Int? = null
     private var osmUpdateScheduled = false
     private var osmSwapPending = false
@@ -252,6 +259,10 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         LOGGER.debug("Background location permission result received")
     }
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(wrapWithPackageNameTripwire(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         settings = PreferenceManager.getDefaultSharedPreferences(this)
@@ -310,7 +321,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun setupOsmMap() {
-        Configuration.getInstance().load(applicationContext, PreferenceManager.getDefaultSharedPreferences(this))
+        Configuration.getInstance().load(applicationContext, settings)
         Configuration.getInstance().userAgentValue = applicationContext.packageName
         val mapView = binding.map as? MapView ?: return
         this.mapView = mapView
@@ -479,7 +490,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun askForStars() {
-        val prefs = PreferenceManager.getDefaultSharedPreferences(this)
+        val prefs = settings
         val bugMeNot = prefs.getBoolean(getString(R.string.prefs_bug_me_not), false)
         if (bugMeNot) {
             return
@@ -634,8 +645,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun configureToolbar() {
-        val fullScreen = PreferenceManager.getDefaultSharedPreferences(this)
-            .getBoolean(Preferences.FULLSCREEN, false)
+        val fullScreen = settings.getBoolean(Preferences.FULLSCREEN, false)
         binding.toolbar.visibility = if (fullScreen) View.GONE else View.VISIBLE
         binding.checkFullscreen.visibility = if (fullScreen) View.VISIBLE else View.GONE
     }
@@ -645,8 +655,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun refreshTileOverlays() {
-        val tilesUrl = PreferenceManager.getDefaultSharedPreferences(this)
-            .getString(TILE_SOURCE, "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
+        val tilesUrl = settings.getString(TILE_SOURCE, "https://tile.openstreetmap.org/{z}/{x}/{y}.png")
         updateAttribution(tilesUrl)
         if (useGoogleMaps) {
             val currentMap = map ?: return
@@ -803,6 +812,85 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         val ns = if (latitude >= 0) "N" else "S"
         val ew = if (longitude >= 0) "E" else "W"
         return String.format(Locale.US, "%.4f° %s · %.4f° %s", abs(latitude), ns, abs(longitude), ew)
+    }
+
+    private fun updatePlaceName(latitude: Double, longitude: Double) {
+        if (!Geocoder.isPresent()) {
+            LOGGER.warn("Geocoder backend not present on this device, place name unavailable")
+            return
+        }
+        if (geocodeInFlight) {
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (lastGeocodeMs != 0L && now - lastGeocodeMs < PLACE_UPDATE_INTERVAL_MS) {
+            return
+        }
+        if (!lastGeocodeLat.isNaN()) {
+            val distance = FloatArray(1)
+            Location.distanceBetween(lastGeocodeLat, lastGeocodeLong, latitude, longitude, distance)
+            if (distance[0] < PLACE_UPDATE_MIN_DISTANCE_M) {
+                return
+            }
+        }
+        geocodeInFlight = true
+        lastGeocodeMs = now
+        LOGGER.info("Reverse geocoding {}, {}", latitude, longitude)
+        lifecycleScope.launch {
+            val lookup = async(Dispatchers.IO) {
+                try {
+                    @Suppress("DEPRECATION")
+                    val address = Geocoder(this@FogOfExplore, Locale.getDefault())
+                        .getFromLocation(latitude, longitude, 1)
+                        ?.firstOrNull()
+                    if (address == null) {
+                        LOGGER.warn("Geocoder returned no address for {}, {}", latitude, longitude)
+                        null
+                    } else {
+                        val primary = address.subLocality
+                            ?: address.locality
+                            ?: address.subAdminArea
+                            ?: address.adminArea
+                            ?: address.countryName
+                        val secondary = listOfNotNull(
+                            address.locality,
+                            address.adminArea,
+                            address.countryName
+                        ).firstOrNull { it != primary }
+                        when {
+                            primary == null -> {
+                                LOGGER.warn("Address has no usable name fields: {}", address)
+                                null
+                            }
+                            secondary == null -> primary
+                            else -> "$primary, $secondary"
+                        }
+                    }
+                } catch (e: Exception) {
+                    LOGGER.warn("Reverse geocoding failed", e)
+                    null
+                }
+            }
+            // Geocoder.getFromLocation can block indefinitely; await with a
+            // timeout so a hung lookup never wedges geocodeInFlight.
+            val name = withTimeoutOrNull(GEOCODE_TIMEOUT_MS) { lookup.await() }
+            if (name == null && lookup.isActive) {
+                LOGGER.warn("Reverse geocoding timed out after {} ms", GEOCODE_TIMEOUT_MS)
+                lookup.cancel()
+            }
+            LOGGER.info("Reverse geocoding result: {}", name)
+            geocodeInFlight = false
+            if (name != null) {
+                lastGeocodeLat = latitude
+                lastGeocodeLong = longitude
+                binding.hudPlace.text = name
+                binding.hudPlace.visibility = View.VISIBLE
+            } else {
+                // Failed lookups keep any previous name on screen but retry
+                // sooner than the regular refresh interval.
+                lastGeocodeMs = now - PLACE_UPDATE_INTERVAL_MS + PLACE_RETRY_INTERVAL_MS
+            }
+        }
     }
 
     private fun updateUncoveredArea() {
@@ -972,7 +1060,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
 
     fun disableFullscreen(view: View) {
         view.visibility = View.GONE
-        PreferenceManager.getDefaultSharedPreferences(this).edit {
+        settings.edit {
             putBoolean(Preferences.FULLSCREEN, false)
         }
         binding.toolbar.visibility = View.VISIBLE
@@ -1085,8 +1173,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
             locationCallback = object : LocationCallback() {
                 override fun onLocationResult(locationResult: LocationResult) {
                     val location = locationResult.lastLocation ?: return
-                    val updateCamera = PreferenceManager.getDefaultSharedPreferences(this@FogOfExplore)
-                        .getBoolean(Preferences.ANIMATE, false)
+                    val updateCamera = settings.getBoolean(Preferences.ANIMATE, false)
                     if (updateCamera) {
                         if (useGoogleMaps) {
                             val cameraPosition = map?.cameraPosition ?: return
@@ -1218,6 +1305,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                         currentLong = location.longitude
                         currentAccuracy = location.accuracy.toDouble()
                         binding.hudCoords.text = formatCoordinates(currentLat, currentLong)
+                        updatePlaceName(currentLat, currentLong)
                         updateUncoveredArea()
                         redrawOverlay()
                     }
@@ -1246,6 +1334,10 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         private const val BUNDLE_ZOOM = "org.unchiujar.umbra.zoom"
         private const val RATE_ME_MINIMUM_LAUNCHES = 4
         private const val HUD_AREA_UPDATE_INTERVAL_MS = 5000L
+        private const val PLACE_UPDATE_INTERVAL_MS = 30_000L
+        private const val PLACE_RETRY_INTERVAL_MS = 5_000L
+        private const val GEOCODE_TIMEOUT_MS = 10_000L
+        private const val PLACE_UPDATE_MIN_DISTANCE_M = 250f
 
         // Each recorded point clears a disc of METERS_RADIUS around it;
         // overlapping discs are counted once each, so this is an estimate.

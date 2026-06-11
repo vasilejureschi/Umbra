@@ -29,6 +29,7 @@
 package org.unchiujar.umbra2.overlays
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -64,6 +65,11 @@ import kotlin.math.min
 import kotlin.math.sin
 
 class ExploredTileProvider(private val context: Context) : TileProvider {
+    // Cached: getDefaultSharedPreferences(context) resolves the prefs file name
+    // via context.getPackageName() on every call, and updateOverlayAlpha runs
+    // once per tile request.
+    private val prefs: SharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
+
     private data class TileCacheKey(
         val x: Int,
         val y: Int,
@@ -477,8 +483,7 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
     }
 
     private fun updateOverlayAlpha() {
-        val prefValue = PreferenceManager.getDefaultSharedPreferences(context)
-            .getInt(Preferences.TRANSPARENCY, 120)
+        val prefValue = prefs.getInt(Preferences.TRANSPARENCY, 120)
         if (prefValue != lastTransparencyPref) {
             lastTransparencyPref = prefValue
             transparencyVersion += 1

@@ -29,6 +29,7 @@
 package org.unchiujar.umbra2.activities
 
 import android.app.Application
+import android.content.Context
 import org.unchiujar.umbra2.backend.ExploredProvider
 import org.unchiujar.umbra2.backend.LocationVolatileRecorder
 import org.unchiujar.umbra2.backend.VisitedAreaCache
@@ -37,6 +38,10 @@ import org.unchiujar.umbra2.testing.UmbraTestHooks
 class UmbraApplication : Application() {
     lateinit var cache: ExploredProvider
         private set
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(wrapWithPackageNameTripwire(base))
+    }
 
     override fun onCreate() {
         super.onCreate()
