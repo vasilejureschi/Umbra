@@ -35,7 +35,9 @@ import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
+import android.graphics.RadialGradient
 import android.graphics.Rect
+import android.graphics.Shader
 import android.location.Location
 import android.os.SystemClock
 import android.preference.PreferenceManager
@@ -81,8 +83,7 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         val bounds: LatLngBounds,
         val enlargedBounds: LatLngBounds,
         val pixelsMeter: Double,
-        val radius: Int,
-        val passes: Int
+        val radius: Int
     )
 
     private enum class TileQuality(val id: Int) {
@@ -121,13 +122,6 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         alpha = 255
         color = android.graphics.Color.BLACK
         style = Paint.Style.FILL_AND_STROKE
-    }
-
-    private val shadePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_IN)
-        color = android.graphics.Color.BLACK
-        style = Paint.Style.FILL
-        alpha = TRANSPARENCY
     }
 
     private var locations: List<ApproximateLocation> = emptyList()
@@ -209,7 +203,6 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         if (quality == TileQuality.FULL) {
             LOGGER.debug("Enlarged tile bounds are {}", metrics.enlargedBounds)
         }
-        LOGGER.debug("Shading passes {}", metrics.passes)
 
         LOGGER.debug(
             "View distance is {} meters, radius in pixels is {} pixel per meter is {}",
@@ -225,7 +218,7 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         for (location in locations) {
             val point = LatLng(location.latitude, location.longitude)
             if (metrics.enlargedBounds.contains(point)) {
-                drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(point, x, y, zoom), canvas)
+                drawShadedDisc(metrics.radius, latLngToTilePoint(point, x, y, zoom), canvas)
             }
         }
 
@@ -282,18 +275,27 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         return width.toDouble() / results[0].toDouble()
     }
 
-    private fun drawShadedDisc(radius: Int, passes: Int, currentPoint: Point, canvas: Canvas) {
-        LOGGER.trace("Drawing radius {} with passes {} for point {}", radius, passes, currentPoint)
-        val x = currentPoint.x
-        val y = currentPoint.y
-        for (i in 0 until passes) {
-            canvas.drawCircle(
-                x.toFloat(),
-                y.toFloat(),
-                (SHADING_PASSES - i) * radius / SHADING_PASSES * 0.8f + radius * 0.2f,
-                shadePaint
+    // Idempotent fog punch: DST_OUT with an opaque core fully clears the fog,
+    // so overlapping discs merge into a uniform union instead of compounding.
+    private fun drawShadedDisc(radius: Int, currentPoint: Point, canvas: Canvas) {
+        LOGGER.trace("Drawing radius {} for point {}", radius, currentPoint)
+        val x = currentPoint.x.toFloat()
+        val y = currentPoint.y.toFloat()
+        val r = radius.toFloat()
+        val punch = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                x, y, r,
+                intArrayOf(
+                    android.graphics.Color.BLACK,
+                    android.graphics.Color.BLACK,
+                    android.graphics.Color.TRANSPARENT
+                ),
+                floatArrayOf(0f, CORE_FRACTION, 1f),
+                Shader.TileMode.CLAMP
             )
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
         }
+        canvas.drawCircle(x, y, r, punch)
     }
 
     fun updateTile(coordinates: LatLng, zoom: Int) {
@@ -314,13 +316,13 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         if (fullBitmap != null) {
             val metrics = getTileMetrics(x, y, zoom, TileQuality.FULL)
             val canvas = Canvas(fullBitmap)
-            drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(coordinates, x, y, zoom), canvas)
+            drawShadedDisc(metrics.radius, latLngToTilePoint(coordinates, x, y, zoom), canvas)
             bytesCache.remove(fullKey)
         }
         if (lowBitmap != null) {
             val metrics = getTileMetrics(x, y, zoom, TileQuality.LOW)
             val canvas = Canvas(lowBitmap)
-            drawShadedDisc(metrics.radius, metrics.passes, latLngToTilePoint(coordinates, x, y, zoom), canvas)
+            drawShadedDisc(metrics.radius, latLngToTilePoint(coordinates, x, y, zoom), canvas)
             bytesCache.remove(lowKey)
         }
     }
@@ -422,7 +424,6 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         }
         tileStats.onMetricsMiss()
         val bounds = computeTileBounds(x, y, zoom)
-        val passes = if (quality == TileQuality.LOW) 1 else if (zoom < 14) 1 else zoom - 8
         val pixelsMeter = pixelsPerMeter(
             TILE_SIZE,
             LatLng(bounds.southwest.latitude, bounds.southwest.longitude),
@@ -430,22 +431,15 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         )
         var radius = (LocationOrder.METERS_RADIUS * 2 * pixelsMeter).toInt()
         radius = if (radius <= RADIUS_SHADE_THRESHOLD) RADIUS_SHADE_THRESHOLD else radius
-        if (quality == TileQuality.LOW) {
-            radius = max(RADIUS_SHADE_THRESHOLD, (radius * LOW_QUALITY_RADIUS_SCALE).toInt())
-        }
-        val enlargedBounds = if (quality == TileQuality.LOW) {
-            bounds
-        } else {
-            val center = bounds.center
-            val diagonal = computeDistanceBetween(bounds.northeast, bounds.southwest) * 2
-            LatLngBounds.Builder()
-                .include(computeOffset(center, diagonal, 0.0))
-                .include(computeOffset(center, diagonal, 90.0))
-                .include(computeOffset(center, diagonal, 180.0))
-                .include(computeOffset(center, diagonal, 270.0))
-                .build()
-        }
-        val metrics = TileMetrics(bounds, enlargedBounds, pixelsMeter, radius, passes)
+        val center = bounds.center
+        val diagonal = computeDistanceBetween(bounds.northeast, bounds.southwest) * 2
+        val enlargedBounds = LatLngBounds.Builder()
+            .include(computeOffset(center, diagonal, 0.0))
+            .include(computeOffset(center, diagonal, 90.0))
+            .include(computeOffset(center, diagonal, 180.0))
+            .include(computeOffset(center, diagonal, 270.0))
+            .build()
+        val metrics = TileMetrics(bounds, enlargedBounds, pixelsMeter, radius)
         metricsCache.put(key, metrics)
         return metrics
     }
@@ -540,7 +534,9 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
     }
 
     companion object {
-        private const val SHADING_PASSES = 15
+        // Fraction of the disc radius that is fully cleared; the rest feathers
+        // out to transparent.
+        private const val CORE_FRACTION = 0.5f
         const val RADIUS_SHADE_THRESHOLD = 3
         const val TRANSPARENCY = 170
         const val TILE_SIZE = 256
@@ -548,7 +544,6 @@ class ExploredTileProvider(private val context: Context) : TileProvider {
         private const val BYTES_CACHE_KB = 4096
         private const val METRICS_CACHE_SIZE = 512
         private const val STATS_LOG_EVERY = 300
-        private const val LOW_QUALITY_RADIUS_SCALE = 0.7
         private val LOGGER = LoggerFactory.getLogger(ExploredTileProvider::class.java)
     }
 }
