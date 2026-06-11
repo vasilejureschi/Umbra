@@ -208,16 +208,39 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
 
 
 
-    private val backgroundLocationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) {
-        LOGGER.debug("Background location permission result received")
+    // Permissions are requested as a sequential chain so only one system
+    // dialog is ever in flight: location -> notifications -> background location.
+    private var permissionRequestInFlight = false
+
+    private val locationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { result ->
+        permissionRequestInFlight = false
+        if (result[ACCESS_FINE_LOCATION] == true ||
+            result[ACCESS_COARSE_LOCATION] == true
+        ) {
+            enableMyLocationIfPermitted()
+            configureInitialCamera()
+            startLocationUpdates()
+            startLocationServiceIfPermitted()
+            doBindService()
+        }
+        requestNotificationPermissionIfNeeded()
     }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) {
+        permissionRequestInFlight = false
         LOGGER.debug("Notification permission result received")
+        requestBackgroundLocationPermissionIfNeeded()
+    }
+
+    private val backgroundLocationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        permissionRequestInFlight = false
+        LOGGER.debug("Background location permission result received")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -250,7 +273,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
             action = SERVICE_INTENT_NAME
         }
 
-        ensureNotificationPermission()
+        requestStartupPermissions()
 
         checkConnectivity()
         if (!UmbraTestHooks.skipRateDialog) {
@@ -262,6 +285,10 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         ContextCompat.checkSelfPermission(this, ACCESS_FINE_LOCATION) ==
                 PERMISSION_GRANTED ||
                 ContextCompat.checkSelfPermission(this, ACCESS_COARSE_LOCATION) ==
+                PERMISSION_GRANTED
+
+    private fun hasFineLocationPermission(): Boolean =
+        ContextCompat.checkSelfPermission(this, ACCESS_FINE_LOCATION) ==
                 PERMISSION_GRANTED
 
     private fun startLocationServiceIfPermitted() {
@@ -374,62 +401,66 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
             if (UmbraTestHooks.skipLocationUpdates) {
                 return
             }
-            requestBackgroundLocationPermissionIfNeeded()
             startLocationServiceIfPermitted()
             startLocationUpdates()
-        } else {
-            requestLocationPermissions()
         }
+        // No permission: do nothing here. Requests are driven solely by the
+        // startup chain (requestStartupPermissions) to avoid re-prompting on
+        // every onResume and overlapping permission dialogs.
     }
 
-    private val locationPermissionLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions()
-    ) { result ->
-        if (result[ACCESS_FINE_LOCATION] == true ||
-            result[ACCESS_COARSE_LOCATION] == true
-        ) {
-            enableMyLocationIfPermitted()
-            configureInitialCamera()
-            startLocationUpdates()
-            startLocationServiceIfPermitted()
-            doBindService()
-        }
-    }
-
-
-    private fun requestLocationPermissions() {
-        locationPermissionLauncher.launch(
-            arrayOf(
-                ACCESS_FINE_LOCATION,
-                ACCESS_COARSE_LOCATION
+    private fun requestStartupPermissions() {
+        if (!hasLocationPermission()) {
+            if (permissionRequestInFlight) {
+                return
+            }
+            permissionRequestInFlight = true
+            locationPermissionLauncher.launch(
+                arrayOf(
+                    ACCESS_FINE_LOCATION,
+                    ACCESS_COARSE_LOCATION
+                )
             )
-        )
+            return
+        }
+        requestNotificationPermissionIfNeeded()
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val permission = Manifest.permission.POST_NOTIFICATIONS
+            if (ContextCompat.checkSelfPermission(this, permission) !=
+                PERMISSION_GRANTED
+            ) {
+                if (permissionRequestInFlight) {
+                    return
+                }
+                permissionRequestInFlight = true
+                notificationPermissionLauncher.launch(permission)
+                return
+            }
+        }
+        requestBackgroundLocationPermissionIfNeeded()
     }
 
     private fun requestBackgroundLocationPermissionIfNeeded() {
         if (android.os.Build.VERSION.SDK_INT < 29) {
             return
         }
-        val permission = "android.permission.ACCESS_BACKGROUND_LOCATION"
+        if (!hasLocationPermission()) {
+            return
+        }
+        val permission = Manifest.permission.ACCESS_BACKGROUND_LOCATION
         if (ContextCompat.checkSelfPermission(this, permission) ==
             PERMISSION_GRANTED
         ) {
             return
         }
+        if (permissionRequestInFlight) {
+            return
+        }
+        permissionRequestInFlight = true
         backgroundLocationPermissionLauncher.launch(permission)
-    }
-
-    private fun ensureNotificationPermission() {
-        if (android.os.Build.VERSION.SDK_INT < 33) {
-            return
-        }
-        val permission = "android.permission.POST_NOTIFICATIONS"
-        if (ContextCompat.checkSelfPermission(this, permission) ==
-            PERMISSION_GRANTED
-        ) {
-            return
-        }
-        notificationPermissionLauncher.launch(permission)
     }
 
     private fun askForStars() {
@@ -979,17 +1010,24 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                 }
             }
         }
-        if (locationRequest == null) {
-            locationRequest = LocationRequest.Builder(
-                Priority.PRIORITY_HIGH_ACCURACY,
-                2000L
-            )
-                .setMinUpdateIntervalMillis(1000L)
-                .build()
+        // Rebuilt on every call: HIGH_ACCURACY is only allowed with fine
+        // location. A coarse-only grant (user picked "Approximate") would make
+        // the fused client throw SecurityException for a high accuracy request.
+        val priority = if (hasFineLocationPermission()) {
+            Priority.PRIORITY_HIGH_ACCURACY
+        } else {
+            Priority.PRIORITY_BALANCED_POWER_ACCURACY
         }
+        locationRequest = LocationRequest.Builder(priority, 2000L)
+            .setMinUpdateIntervalMillis(1000L)
+            .build()
         val callback = locationCallback ?: return
         val request = locationRequest ?: return
-        fusedLocationClient.requestLocationUpdates(request, callback, mainLooper)
+        try {
+            fusedLocationClient.requestLocationUpdates(request, callback, mainLooper)
+        } catch (e: SecurityException) {
+            LOGGER.warn("Missing location permission for location updates", e)
+        }
     }
 
     private fun stopLocationUpdates() {

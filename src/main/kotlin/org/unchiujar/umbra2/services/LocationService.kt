@@ -38,6 +38,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -50,6 +51,7 @@ import android.os.Messenger
 import android.os.PowerManager
 import android.os.RemoteException
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import androidx.core.content.PermissionChecker
 import org.slf4j.LoggerFactory
@@ -82,6 +84,7 @@ class LocationService : Service() {
     }
 
     private var notificationManager: NotificationManager? = null
+    private var receiverRegistered = false
     private var walking = true
     private val clients = ArrayList<Messenger>()
     private lateinit var locationManager: LocationManager
@@ -153,11 +156,38 @@ class LocationService : Service() {
         super.onCreate()
         LOGGER.debug("On create")
         createNotificationChannel()
-        startForeground(APPLICATION_ID, createNotification())
-        LOGGER.debug("Location manager set up.")
         locationManager = getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        LOGGER.debug("Location manager set up.")
+        if (!promoteToForeground()) {
+            stopSelf()
+            return
+        }
         setOffScreenState()
         registerPowerReceiver()
+        receiverRegistered = true
+    }
+
+    private fun promoteToForeground(): Boolean {
+        // On API 34+ promoting a service declared with
+        // foregroundServiceType="location" throws SecurityException when no
+        // location permission is granted yet (e.g. first startup, permission
+        // dialog still showing). Never crash the app for it.
+        if (!hasLocationPermission()) {
+            LOGGER.warn("No location permission, not promoting to foreground service")
+            return false
+        }
+        return try {
+            ServiceCompat.startForeground(
+                this,
+                APPLICATION_ID,
+                createNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+            )
+            true
+        } catch (e: Exception) {
+            LOGGER.error("Unable to promote to foreground service", e)
+            false
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -167,8 +197,13 @@ class LocationService : Service() {
     override fun onDestroy() {
         LOGGER.debug("On destroy")
         super.onDestroy()
-        unregisterReceiver(receiver)
-        locationManager.removeUpdates(fineListener)
+        if (receiverRegistered) {
+            unregisterReceiver(receiver)
+            receiverRegistered = false
+        }
+        if (::locationManager.isInitialized) {
+            locationManager.removeUpdates(fineListener)
+        }
         notificationManager?.cancel(APPLICATION_ID)
         LOGGER.debug("Service on destroy called.")
     }
@@ -303,7 +338,7 @@ class LocationService : Service() {
                 MSG_HIDE_NOTIFICATION -> {
                     LOGGER.debug("Hiding notification")
                     if (Build.VERSION.SDK_INT >= 26) {
-                        startForeground(APPLICATION_ID, createNotification())
+                        promoteToForeground()
                     } else {
                         notificationManager?.cancelAll()
                     }
@@ -326,15 +361,7 @@ class LocationService : Service() {
             ).apply {
                 description = getString(R.string.running)
             }
-            try {
-                val method = manager.javaClass.getMethod(
-                    "createNotificationChannel",
-                    NotificationChannel::class.java
-                )
-                method.invoke(manager, channel)
-            } catch (e: Exception) {
-                LOGGER.warn("Unable to create notification channel", e)
-            }
+            manager.createNotificationChannel(channel)
         }
     }
 
@@ -352,6 +379,8 @@ class LocationService : Service() {
             )
         } catch (e: SecurityException) {
             LOGGER.warn("Missing location permissions", e)
+        } catch (e: IllegalArgumentException) {
+            LOGGER.warn("GPS provider unavailable", e)
         }
     }
 
