@@ -55,6 +55,7 @@ class Preferences : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityPreferencesBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applyEdgeToEdgeInsets(binding.root)
 
         if (savedInstanceState == null) {
             supportFragmentManager

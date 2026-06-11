@@ -41,9 +41,21 @@ class Help : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = HelpBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applyEdgeToEdgeInsets(binding.root)
 
         binding.feedbackBtn.setOnClickListener {
             sendEmail()
+        }
+
+        val versionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+        binding.aboutVersion.text = if (versionName != null) {
+            getString(R.string.about_version_format, versionName)
+        } else {
+            getString(R.string.about_open_source)
         }
     }
 

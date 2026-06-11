@@ -1,59 +1,217 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   This file is part of Umbra.
-  
+
       Umbra is free software: you can redistribute it and/or modify
       it under the terms of the GNU General Public License as published by
       the Free Software Foundation, either version 3 of the License, or
       (at your option) any later version.
-  
+
       Umbra is distributed in the hope that it will be useful,
       but WITHOUT ANY WARRANTY; without even the implied warranty of
       MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
       GNU General Public License for more details.
-  
+
       You should have received a copy of the GNU General Public License
       along with Umbra.  If not, see <http://www.gnu.org/licenses/>.
-  
+
       Copyright (c) 2011 vasile.
       All rights reserved. This program and the accompanying materials
       are made available under the terms of the GNU Public License v3.0
       which accompanies this distribution, and is available at
-      
+
      http://www.gnu.org/licenses/gpl-3.0.html
-  
+
       Contributors:
          Vasile Jureschi <vasile.jureschi@gmail.com> - initial API and implementation
         Yen-Liang, Shen - Simplified Chinese and Traditional Chinese translations
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="fill_parent"
-    android:layout_height="fill_parent"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
     android:orientation="vertical"
-    android:weightSum="1" >
+    android:background="@color/night_surface">
 
-    <TextView
-        android:id="@+id/help"
-        android:layout_width="fill_parent"
+    <ScrollView
+        android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_margin="25dp"
-        android:layout_weight="0.60"
-        android:background="#000000"
-        android:inputType="none"
-        android:scrollbars="vertical"
-        android:text="@string/help_text"
-        android:textColor="#FFFFFF"
-        android:textSize="6pt" >
+        android:layout_weight="1"
+        android:fillViewport="true">
 
-        <requestFocus>
-        </requestFocus>
-    </TextView>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="18dp">
 
-    <Button
-        android:id="@+id/feedback_btn"
-        android:layout_width="fill_parent"
+            <!-- identity -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal"
+                android:gravity="center_vertical">
+
+                <ImageView
+                    android:layout_width="54dp"
+                    android:layout_height="54dp"
+                    android:src="@drawable/icon"
+                    android:contentDescription="@string/app_name"/>
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="13dp"
+                    android:layout_marginLeft="13dp"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/app_name"
+                        android:textColor="@color/night_text_primary"
+                        android:textSize="18sp"
+                        android:textStyle="bold"
+                        android:fontFamily="@font/manrope"/>
+
+                    <TextView
+                        android:id="@+id/about_version"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="@string/about_open_source"
+                        android:textColor="@color/night_text_secondary"
+                        android:textSize="11sp"
+                        android:fontFamily="@font/space_mono"/>
+                </LinearLayout>
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/about_description"
+                android:textColor="@color/night_text_body"
+                android:textSize="13sp"
+                android:lineSpacingMultiplier="1.3"
+                android:fontFamily="@font/manrope"/>
+
+            <!-- how it works -->
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="18dp"
+                android:layout_marginBottom="10dp"
+                android:text="@string/how_it_works"
+                android:textColor="@color/night_text_primary"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:fontFamily="@font/manrope"/>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
+                <TextView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_step_circle"
+                    android:gravity="center"
+                    android:text="@string/step_1"
+                    android:textColor="@color/umbra_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:fontFamily="@font/space_mono_bold"/>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginLeft="12dp"
+                    android:text="@string/how_step_walk"
+                    android:textColor="@color/night_text_soft"
+                    android:textSize="12.5sp"
+                    android:fontFamily="@font/manrope"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="11dp"
+                android:orientation="horizontal">
+                <TextView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_step_circle"
+                    android:gravity="center"
+                    android:text="@string/step_2"
+                    android:textColor="@color/umbra_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:fontFamily="@font/space_mono_bold"/>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginLeft="12dp"
+                    android:text="@string/how_step_clear"
+                    android:textColor="@color/night_text_soft"
+                    android:textSize="12.5sp"
+                    android:fontFamily="@font/manrope"/>
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="11dp"
+                android:orientation="horizontal">
+                <TextView
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:background="@drawable/bg_step_circle"
+                    android:gravity="center"
+                    android:text="@string/step_3"
+                    android:textColor="@color/umbra_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold"
+                    android:fontFamily="@font/space_mono_bold"/>
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="12dp"
+                    android:layout_marginLeft="12dp"
+                    android:text="@string/how_step_permanent"
+                    android:textColor="@color/night_text_soft"
+                    android:textSize="12.5sp"
+                    android:fontFamily="@font/manrope"/>
+            </LinearLayout>
+
+            <!-- actions -->
+            <Button
+                android:id="@+id/feedback_btn"
+                android:layout_width="match_parent"
+                android:layout_height="46dp"
+                android:layout_marginTop="18dp"
+                android:background="@drawable/bg_btn_amber"
+                android:text="@string/feedback_text"
+                android:textColor="@color/night_surface"
+                android:textStyle="bold"
+                android:textSize="13.5sp"
+                android:fontFamily="@font/manrope"
+                android:textAllCaps="false"/>
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- footer attribution -->
+    <TextView
+        android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="@string/feedback_text" >
-    </Button>
-
+        android:paddingStart="18dp"
+        android:paddingLeft="18dp"
+        android:paddingEnd="18dp"
+        android:paddingRight="18dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="14dp"
+        android:text="@string/about_attribution"
+        android:textColor="@color/night_text_muted"
+        android:textSize="10sp"
+        android:lineSpacingMultiplier="1.4"
+        android:fontFamily="@font/manrope"/>
 </LinearLayout>

@@ -95,4 +95,26 @@
     <string name="boot_start_title">Start Umbra on boot</string>
     <string name="osm_attribution">Map data (c) OpenStreetMap contributors</string>
 
+    <!-- Nightfall redesign -->
+    <string name="hud_waiting_for_fix">waiting for GPS fix…</string>
+    <string name="hud_uncovered_placeholder">—</string>
+    <string name="hud_uncovered_label">km² uncovered</string>
+    <string name="hud_toggle_fog">Toggle fog overlay</string>
+    <string name="hud_recenter">Center on my location</string>
+    <string name="about_open_source">open source</string>
+    <string name="about_version_format">v%1$s · open source</string>
+    <string name="about_description">An exploration app built on the fog-of-war idea from strategy games. Unexplored areas stay dark; the places you walk become permanently clear.</string>
+    <string name="how_it_works">How it works</string>
+    <string name="step_1">1</string>
+    <string name="step_2">2</string>
+    <string name="step_3">3</string>
+    <string name="how_step_walk">Walk around with GPS on.</string>
+    <string name="how_step_clear">Positions with a precise GPS fix (about 11 m) clear the fog around you.</string>
+    <string name="how_step_permanent">Cleared ground stays cleared — your personal map grows for good.</string>
+    <string name="about_attribution">Map data © OpenStreetMap contributors\nLicensed under GPL v3.0</string>
+    <string name="prefs_group_map">Map</string>
+    <string name="prefs_group_tracking">Tracking</string>
+    <string name="prefs_group_system">System</string>
+    <string name="prefs_group_data">Data</string>
+
 </resources>

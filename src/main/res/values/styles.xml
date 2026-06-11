@@ -26,39 +26,49 @@
          Vasile Jureschi <vasile.jureschi@gmail.com> - initial API and implementation
         Yen-Liang, Shen - Simplified Chinese and Traditional Chinese translations
 --><resources>
-    <!-- the theme applied to the application or activity -->
+    <!-- "Nightfall" dark theme from the Umbra redesign. -->
     <style name="CustomActionBarTheme"
            parent="@style/Theme.AppCompat.NoActionBar">
+        <item name="colorPrimary">@color/night_surface</item>
+        <item name="colorPrimaryDark">@color/night_bg</item>
+        <item name="colorAccent">@color/umbra_amber</item>
+        <item name="android:windowBackground">@color/night_bg</item>
+        <item name="android:statusBarColor">@color/night_bg</item>
+        <item name="android:navigationBarColor">@color/night_bg</item>
+        <item name="android:textColorPrimary">@color/night_text_primary</item>
+        <item name="android:textColorSecondary">@color/night_text_secondary</item>
+        <item name="android:fontFamily">@font/manrope</item>
+
         <item name="android:actionBarStyle">@style/MyActionBar</item>
         <item name="android:actionBarTabTextStyle">@style/MyActionBarTabText</item>
-        <item name="android:actionMenuTextColor">@color/ripple_material_dark</item>
+        <item name="android:actionMenuTextColor">@color/night_text_primary</item>
 
         <!-- Support library compatibility -->
         <item name="actionBarStyle">@style/MyActionBar</item>
         <item name="actionBarTabTextStyle">@style/MyActionBarTabText</item>
-        <item name="actionMenuTextColor">@color/ripple_material_dark</item>
+        <item name="actionMenuTextColor">@color/night_text_primary</item>
     </style>
 
     <!-- ActionBar styles -->
     <style name="MyActionBar"
            parent="@style/Widget.AppCompat.ActionBar">
         <item name="android:titleTextStyle">@style/MyActionBarTitleText</item>
+        <item name="android:background">@color/night_surface</item>
 
         <!-- Support library compatibility -->
         <item name="titleTextStyle">@style/MyActionBarTitleText</item>
+        <item name="background">@color/night_surface</item>
     </style>
 
     <!-- ActionBar title text -->
     <style name="MyActionBarTitleText"
            parent="@style/TextAppearance.AppCompat.Widget.ActionBar.Title">
-        <item name="android:textColor">@color/ripple_material_dark</item>
-        <!-- The textColor property is backward compatible with the Support Library -->
+        <item name="android:textColor">@color/night_text_primary</item>
     </style>
 
     <!-- ActionBar tabs text -->
     <style name="MyActionBarTabText"
            parent="@style/Widget.AppCompat.ActionBar.TabText">
-        <item name="android:textColor">@color/ripple_material_dark</item>
-        <!-- The textColor property is backward compatible with the Support Library -->
+        <item name="android:textColor">@color/night_text_primary</item>
     </style>
 </resources>

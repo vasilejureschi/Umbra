@@ -1,27 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   This file is part of Umbra.
-  
+
       Umbra is free software: you can redistribute it and/or modify
       it under the terms of the GNU General Public License as published by
       the Free Software Foundation, either version 3 of the License, or
       (at your option) any later version.
-  
+
       Umbra is distributed in the hope that it will be useful,
       but WITHOUT ANY WARRANTY; without even the implied warranty of
       MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
       GNU General Public License for more details.
-  
+
       You should have received a copy of the GNU General Public License
       along with Umbra.  If not, see <http://www.gnu.org/licenses/>.
-  
+
       Copyright (c) 2011 vasile.
       All rights reserved. This program and the accompanying materials
       are made available under the terms of the GNU Public License v3.0
       which accompanies this distribution, and is available at
-      
+
      http://www.gnu.org/licenses/gpl-3.0.html
-  
+
       Contributors:
          Vasile Jureschi <vasile.jureschi@gmail.com> - initial API and implementation
          Yen-Liang, Shen - Simplified Chinese and Traditional Chinese translations
@@ -30,6 +30,7 @@
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:orientation="vertical"
+              android:background="@color/night_bg"
               android:id="@+id/fog_of_explore">
 
     <androidx.appcompat.widget.Toolbar
@@ -37,13 +38,143 @@
             android:layout_height="wrap_content"
             android:layout_width="match_parent"
             android:minHeight="?attr/actionBarSize"
-            android:background="?attr/colorPrimary"/>
+            android:background="@color/night_surface"/>
 
     <org.osmdroid.views.MapView
               android:id="@+id/map"
               android:layout_width="match_parent"
               android:layout_height="match_parent"
               android:layout_below="@id/toolbar" />
+
+    <!-- Top HUD: place / coordinates chip + uncovered-area chip (Nightfall) -->
+    <LinearLayout
+        android:id="@+id/top_hud"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@id/toolbar"
+        android:layout_marginStart="16dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginRight="16dp"
+        android:layout_marginTop="8dp"
+        android:orientation="horizontal"
+        android:gravity="center_vertical">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:background="@drawable/bg_hud_chip"
+            android:paddingStart="14dp"
+            android:paddingLeft="14dp"
+            android:paddingEnd="14dp"
+            android:paddingRight="14dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="10dp">
+
+            <ImageView
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:src="@drawable/icon"
+                android:contentDescription="@string/app_name"/>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_marginLeft="10dp"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/hud_place"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/app_name"
+                    android:textColor="@color/night_text_primary"
+                    android:textSize="13sp"
+                    android:textStyle="bold"
+                    android:fontFamily="@font/manrope"/>
+
+                <TextView
+                    android:id="@+id/hud_coords"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/hud_waiting_for_fix"
+                    android:textColor="@color/night_text_secondary"
+                    android:textSize="10sp"
+                    android:fontFamily="@font/space_mono"/>
+            </LinearLayout>
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_marginLeft="10dp"
+            android:orientation="vertical"
+            android:gravity="center"
+            android:background="@drawable/bg_hud_chip_amber"
+            android:paddingStart="12dp"
+            android:paddingLeft="12dp"
+            android:paddingEnd="12dp"
+            android:paddingRight="12dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp">
+
+            <TextView
+                android:id="@+id/hud_uncovered_value"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/hud_uncovered_placeholder"
+                android:textColor="@color/umbra_amber"
+                android:textSize="16sp"
+                android:textStyle="bold"
+                android:fontFamily="@font/space_mono_bold"/>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="2dp"
+                android:text="@string/hud_uncovered_label"
+                android:textColor="@color/night_text_secondary"
+                android:textSize="9sp"
+                android:fontFamily="@font/manrope"/>
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Right FAB stack: layers (fog toggle) + recenter -->
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_alignParentEnd="true"
+        android:layout_alignParentRight="true"
+        android:layout_centerVertical="true"
+        android:layout_marginEnd="16dp"
+        android:layout_marginRight="16dp"
+        android:orientation="vertical">
+
+        <ImageButton
+            android:id="@+id/fab_layers"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:background="@drawable/bg_fab_dark"
+            android:src="@drawable/ic_hud_layers"
+            android:scaleType="center"
+            android:contentDescription="@string/hud_toggle_fog"/>
+
+        <ImageButton
+            android:id="@+id/fab_recenter"
+            android:layout_width="46dp"
+            android:layout_height="46dp"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_fab_amber"
+            android:src="@drawable/ic_hud_recenter"
+            android:scaleType="center"
+            android:contentDescription="@string/hud_recenter"/>
+    </LinearLayout>
+
     <TextView
         android:id="@+id/osm_attribution"
         android:layout_width="wrap_content"
@@ -51,17 +182,18 @@
         android:layout_alignStart="@id/map"
         android:layout_alignLeft="@id/map"
         android:layout_alignBottom="@id/map"
-        android:layout_marginStart="8dp"
-        android:layout_marginLeft="8dp"
-        android:layout_marginBottom="8dp"
-        android:background="#66000000"
-        android:paddingLeft="6dp"
-        android:paddingRight="6dp"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginBottom="16dp"
+        android:background="@drawable/bg_hud_chip"
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp"
+        android:paddingTop="5dp"
+        android:paddingBottom="5dp"
         android:text="@string/osm_attribution"
-        android:textColor="#ffffff"
-        android:textSize="12sp" />
+        android:textColor="@color/night_text_secondary"
+        android:fontFamily="@font/manrope"
+        android:textSize="11sp" />
     <TextView
         android:id="@+id/osm_debug"
         android:layout_width="match_parent"
@@ -71,21 +203,22 @@
         android:layout_alignEnd="@id/map"
         android:layout_alignRight="@id/map"
         android:layout_above="@id/osm_attribution"
-        android:layout_marginStart="8dp"
-        android:layout_marginLeft="8dp"
-        android:layout_marginEnd="8dp"
-        android:layout_marginRight="8dp"
-        android:layout_marginBottom="6dp"
-        android:background="#88000000"
-        android:paddingLeft="8dp"
-        android:paddingRight="8dp"
+        android:layout_marginStart="16dp"
+        android:layout_marginLeft="16dp"
+        android:layout_marginEnd="16dp"
+        android:layout_marginRight="16dp"
+        android:layout_marginBottom="8dp"
+        android:background="@drawable/bg_hud_chip"
+        android:paddingLeft="10dp"
+        android:paddingRight="10dp"
         android:paddingTop="6dp"
         android:paddingBottom="6dp"
         android:gravity="start"
         android:maxLines="4"
         android:ellipsize="end"
-        android:textColor="#ffffff"
-        android:textSize="13sp"
+        android:textColor="@color/night_text_soft"
+        android:fontFamily="@font/space_mono"
+        android:textSize="11sp"
         android:visibility="gone" />
     <ImageButton
         android:id="@+id/check_fullscreen"

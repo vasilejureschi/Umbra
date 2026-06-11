@@ -42,6 +42,11 @@ import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.content.pm.PackageManager.PERMISSION_GRANTED
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RadialGradient
+import android.graphics.Shader
 import android.location.Location
 import android.location.LocationManager
 import android.net.ConnectivityManager
@@ -88,6 +93,7 @@ import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.backend.ExploredProvider
 import org.unchiujar.umbra2.databinding.MainBinding
 import org.unchiujar.umbra2.io.GpxImporter
+import org.unchiujar.umbra2.location.LocationOrder
 import org.unchiujar.umbra2.overlays.CustomUrlProvider
 import org.unchiujar.umbra2.overlays.ExploredTileProvider
 import org.unchiujar.umbra2.overlays.HttpTileProvider
@@ -97,7 +103,9 @@ import org.unchiujar.umbra2.testing.UmbraIdling
 import org.unchiujar.umbra2.testing.UmbraTestHooks
 import org.xml.sax.SAXException
 import java.io.IOException
+import java.util.Locale
 import javax.xml.parsers.ParserConfigurationException
+import kotlin.math.abs
 import org.osmdroid.config.Configuration
 import org.osmdroid.events.MapListener
 import org.osmdroid.events.ScrollEvent
@@ -137,6 +145,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private var locationOverlay: MyLocationNewOverlay? = null
     private var showFogOverlay = true
     private var lastOsmUpdateMs = 0L
+    private var lastHudAreaUpdateMs = 0L
     private var lastOsmZoom: Int? = null
     private var osmUpdateScheduled = false
     private var osmSwapPending = false
@@ -252,9 +261,12 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
 
         binding = MainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        applyEdgeToEdgeInsets(binding.root)
         setSupportActionBar(binding.toolbar)
         binding.toolbar.setLogo(R.drawable.icon)
         binding.checkFullscreen.setOnClickListener { disableFullscreen(it) }
+        binding.fabLayers.setOnClickListener { toggleFogOverlay() }
+        binding.fabRecenter.setOnClickListener { recenterOnLocation() }
 
         recorder = (application as UmbraApplication).cache
 
@@ -392,6 +404,9 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                 val currentMapView = mapView ?: return
                 if (locationOverlay == null) {
                     locationOverlay = MyLocationNewOverlay(GpsMyLocationProvider(this), currentMapView)
+                    val marker = createNightfallMarker()
+                    locationOverlay?.setDirectionArrow(marker, marker)
+                    locationOverlay?.setPersonHotspot(marker.width / 2f, marker.height / 2f)
                     locationOverlay?.enableMyLocation()
                     currentMapView.overlays.add(locationOverlay)
                 } else {
@@ -607,6 +622,7 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
             enableMyLocationIfPermitted()
         }
         refreshTileOverlays()
+        updateUncoveredArea()
 
         if (isBound) {
             sendMessage(if (drive) LocationService.MSG_DRIVE else LocationService.MSG_WALK)
@@ -721,6 +737,90 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
         osmDebugLines.addLast(message)
         binding.osmDebug.text = osmDebugLines.joinToString("\n")
+    }
+
+    private fun recenterOnLocation() {
+        if (!hasLocationPermission()) {
+            return
+        }
+        if (useGoogleMaps) {
+            if (currentLat != 0.0 || currentLong != 0.0) {
+                map?.animateCamera(
+                    CameraUpdateFactory.newLatLngZoom(
+                        LatLng(currentLat, currentLong),
+                        INITIAL_ZOOM.toFloat()
+                    )
+                )
+            }
+            return
+        }
+        val currentMapView = mapView ?: return
+        if (currentLat != 0.0 || currentLong != 0.0) {
+            currentMapView.controller.setZoom(INITIAL_ZOOM.toDouble())
+            currentMapView.controller.animateTo(GeoPoint(currentLat, currentLong))
+            return
+        }
+        fusedLocationClient.lastLocation.addOnSuccessListener(this) { location ->
+            if (location != null) {
+                currentMapView.controller.setZoom(INITIAL_ZOOM.toDouble())
+                currentMapView.controller.animateTo(GeoPoint(location.latitude, location.longitude))
+            }
+        }
+    }
+
+    // Glowing amber location marker from the Nightfall design.
+    private fun createNightfallMarker(): Bitmap {
+        val density = resources.displayMetrics.density
+        val size = (48 * density).toInt()
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val center = size / 2f
+
+        val glow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            shader = RadialGradient(
+                center, center, center,
+                0x55F2B21A, 0x00F2B21A, Shader.TileMode.CLAMP
+            )
+        }
+        canvas.drawCircle(center, center, center, glow)
+
+        val core = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFF2B21A.toInt()
+            style = Paint.Style.FILL
+        }
+        canvas.drawCircle(center, center, 4.5f * density, core)
+
+        val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFFFF7E3.toInt()
+            style = Paint.Style.STROKE
+            strokeWidth = 2f * density
+        }
+        canvas.drawCircle(center, center, 4.5f * density, ring)
+        return bitmap
+    }
+
+    private fun formatCoordinates(latitude: Double, longitude: Double): String {
+        val ns = if (latitude >= 0) "N" else "S"
+        val ew = if (longitude >= 0) "E" else "W"
+        return String.format(Locale.US, "%.4f° %s · %.4f° %s", abs(latitude), ns, abs(longitude), ew)
+    }
+
+    private fun updateUncoveredArea() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastHudAreaUpdateMs < HUD_AREA_UPDATE_INTERVAL_MS) {
+            return
+        }
+        lastHudAreaUpdateMs = now
+        lifecycleScope.launch(Dispatchers.IO) {
+            val area = recorder.selectAll().size * EXPLORED_POINT_AREA_KM2
+            withContext(Dispatchers.Main) {
+                binding.hudUncoveredValue.text = if (area >= 10) {
+                    String.format(Locale.US, "%.0f", area)
+                } else {
+                    String.format(Locale.US, "%.2f", area)
+                }
+            }
+        }
     }
 
     private fun toggleFogOverlay() {
@@ -1117,6 +1217,8 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
                         currentLat = location.latitude
                         currentLong = location.longitude
                         currentAccuracy = location.accuracy.toDouble()
+                        binding.hudCoords.text = formatCoordinates(currentLat, currentLong)
+                        updateUncoveredArea()
                         redrawOverlay()
                     }
                 }
@@ -1143,6 +1245,12 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         private const val BUNDLE_LONGITUDE = "org.unchiujar.umbra.longitude"
         private const val BUNDLE_ZOOM = "org.unchiujar.umbra.zoom"
         private const val RATE_ME_MINIMUM_LAUNCHES = 4
+        private const val HUD_AREA_UPDATE_INTERVAL_MS = 5000L
+
+        // Each recorded point clears a disc of METERS_RADIUS around it;
+        // overlapping discs are counted once each, so this is an estimate.
+        private val EXPLORED_POINT_AREA_KM2 =
+            Math.PI * LocationOrder.METERS_RADIUS * LocationOrder.METERS_RADIUS / 1_000_000.0
 
         private val LOGGER = LoggerFactory.getLogger(FogOfExplore::class.java)
     }

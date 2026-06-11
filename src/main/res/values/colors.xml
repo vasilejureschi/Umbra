@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nightfall palette from the Umbra redesign (Umbra Redesign.dc.html, variation A). -->
+<resources>
+    <color name="night_bg">#0B0C0F</color>
+    <color name="night_surface">#0E0F12</color>
+    <color name="umbra_amber">#F2B21A</color>
+    <color name="umbra_amber_dark">#B9810A</color>
+
+    <color name="night_text_primary">#FFFFFF</color>
+    <color name="night_text_secondary">#9AA0AB</color>
+    <color name="night_text_soft">#CFD4DD</color>
+    <color name="night_text_muted">#6B7280</color>
+    <color name="night_text_body">#AAB0BB</color>
+
+    <!-- rgba(20,21,26,0.72) HUD glass card -->
+    <color name="hud_card">#B814151A</color>
+    <!-- rgba(20,21,26,0.78) bottom strip -->
+    <color name="hud_card_strong">#C714151A</color>
+    <!-- rgba(255,255,255,0.08) hairline border -->
+    <color name="hud_border">#14FFFFFF</color>
+    <!-- rgba(242,178,26,0.16) amber chip fill -->
+    <color name="amber_chip_bg">#29F2B21A</color>
+    <!-- rgba(242,178,26,0.4) amber chip border -->
+    <color name="amber_chip_border">#66F2B21A</color>
+    <!-- rgba(242,178,26,0.92) amber FAB -->
+    <color name="amber_fab">#EBF2B21A</color>
+</resources>
