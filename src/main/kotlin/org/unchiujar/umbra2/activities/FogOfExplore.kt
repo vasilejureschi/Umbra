@@ -92,10 +92,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
+import com.google.maps.android.PolyUtil
 import org.unchiujar.umbra2.R
 import org.unchiujar.umbra2.backend.ExploredProvider
+import org.unchiujar.umbra2.backend.NominatimClient
 import org.unchiujar.umbra2.databinding.MainBinding
 import org.unchiujar.umbra2.io.GpxImporter
+import org.unchiujar.umbra2.location.ApproximateLocation
 import org.unchiujar.umbra2.location.LocationOrder
 import org.unchiujar.umbra2.overlays.CustomUrlProvider
 import org.unchiujar.umbra2.overlays.ExploredTileProvider
@@ -107,6 +110,8 @@ import org.unchiujar.umbra2.testing.UmbraTestHooks
 import org.xml.sax.SAXException
 import java.io.IOException
 import java.util.Locale
+import kotlin.math.max
+import kotlin.math.min
 import javax.xml.parsers.ParserConfigurationException
 import kotlin.math.abs
 import org.osmdroid.config.Configuration
@@ -153,6 +158,21 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     private var lastGeocodeLong = Double.NaN
     private var lastGeocodeMs = 0L
     private var geocodeInFlight = false
+    private var currentPlaceName: String? = null
+
+    // Written on the main thread, read from IO coroutines in updateUncoveredArea.
+    @Volatile
+    private var currentPlace: NominatimClient.PlaceInfo? = null
+    private var exploredPercent = Double.NaN
+
+    private val geocodeUserAgent by lazy {
+        val versionName = try {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        } catch (e: Exception) {
+            null
+        }
+        "Umbra2/${versionName ?: "unknown"} ($packageName)"
+    }
     private var lastOsmZoom: Int? = null
     private var osmUpdateScheduled = false
     private var osmSwapPending = false
@@ -815,10 +835,6 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
     }
 
     private fun updatePlaceName(latitude: Double, longitude: Double) {
-        if (!Geocoder.isPresent()) {
-            LOGGER.warn("Geocoder backend not present on this device, place name unavailable")
-            return
-        }
         if (geocodeInFlight) {
             return
         }
@@ -837,53 +853,34 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         lastGeocodeMs = now
         LOGGER.info("Reverse geocoding {}, {}", latitude, longitude)
         lifecycleScope.launch {
+            // Nominatim first: it also returns the admin boundary polygon used
+            // for the explored percentage. Platform Geocoder is name-only fallback.
             val lookup = async(Dispatchers.IO) {
-                try {
-                    @Suppress("DEPRECATION")
-                    val address = Geocoder(this@FogOfExplore, Locale.getDefault())
-                        .getFromLocation(latitude, longitude, 1)
-                        ?.firstOrNull()
-                    if (address == null) {
-                        LOGGER.warn("Geocoder returned no address for {}, {}", latitude, longitude)
-                        null
-                    } else {
-                        val primary = address.subLocality
-                            ?: address.locality
-                            ?: address.subAdminArea
-                            ?: address.adminArea
-                            ?: address.countryName
-                        val secondary = listOfNotNull(
-                            address.locality,
-                            address.adminArea,
-                            address.countryName
-                        ).firstOrNull { it != primary }
-                        when {
-                            primary == null -> {
-                                LOGGER.warn("Address has no usable name fields: {}", address)
-                                null
-                            }
-                            secondary == null -> primary
-                            else -> "$primary, $secondary"
-                        }
-                    }
-                } catch (e: Exception) {
-                    LOGGER.warn("Reverse geocoding failed", e)
-                    null
-                }
+                NominatimClient.reverseGeocode(
+                    latitude, longitude, geocodeUserAgent, Locale.getDefault()
+                )?.let { it.name to it }
+                    ?: platformReverseGeocode(latitude, longitude)?.let { it to null }
             }
-            // Geocoder.getFromLocation can block indefinitely; await with a
-            // timeout so a hung lookup never wedges geocodeInFlight.
-            val name = withTimeoutOrNull(GEOCODE_TIMEOUT_MS) { lookup.await() }
-            if (name == null && lookup.isActive) {
+            // Lookups can block indefinitely; await with a timeout so a hung
+            // lookup never wedges geocodeInFlight.
+            val result = withTimeoutOrNull(GEOCODE_TIMEOUT_MS) { lookup.await() }
+            if (result == null && lookup.isActive) {
                 LOGGER.warn("Reverse geocoding timed out after {} ms", GEOCODE_TIMEOUT_MS)
                 lookup.cancel()
             }
-            LOGGER.info("Reverse geocoding result: {}", name)
+            LOGGER.info("Reverse geocoding result: {}", result?.first)
             geocodeInFlight = false
-            if (name != null) {
+            if (result != null) {
                 lastGeocodeLat = latitude
                 lastGeocodeLong = longitude
-                binding.hudPlace.text = name
+                currentPlaceName = result.first
+                currentPlace = result.second
+                if (result.second == null) {
+                    // Polygon unavailable; a stale one from the previous city
+                    // would yield a wrong percentage.
+                    exploredPercent = Double.NaN
+                }
+                updatePlaceChipText()
                 binding.hudPlace.visibility = View.VISIBLE
             } else {
                 // Failed lookups keep any previous name on screen but retry
@@ -893,6 +890,102 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
     }
 
+    private fun platformReverseGeocode(latitude: Double, longitude: Double): String? {
+        if (!Geocoder.isPresent()) {
+            LOGGER.warn("Geocoder backend not present on this device, place name unavailable")
+            return null
+        }
+        return try {
+            @Suppress("DEPRECATION")
+            val address = Geocoder(this, Locale.getDefault())
+                .getFromLocation(latitude, longitude, 1)
+                ?.firstOrNull()
+            if (address == null) {
+                LOGGER.warn("Geocoder returned no address for {}, {}", latitude, longitude)
+                null
+            } else {
+                val primary = address.subLocality
+                    ?: address.locality
+                    ?: address.subAdminArea
+                    ?: address.adminArea
+                    ?: address.countryName
+                val secondary = listOfNotNull(
+                    address.locality,
+                    address.adminArea,
+                    address.countryName
+                ).firstOrNull { it != primary }
+                when {
+                    primary == null -> {
+                        LOGGER.warn("Address has no usable name fields: {}", address)
+                        null
+                    }
+                    secondary == null -> primary
+                    else -> "$primary, $secondary"
+                }
+            }
+        } catch (e: Exception) {
+            LOGGER.warn("Platform reverse geocoding failed", e)
+            null
+        }
+    }
+
+    private fun updatePlaceChipText() {
+        val name = currentPlaceName ?: return
+        binding.hudPlace.text = when {
+            exploredPercent.isNaN() -> name
+            exploredPercent < 0.1 -> getString(R.string.hud_place_percent_tiny, name)
+            else -> getString(
+                R.string.hud_place_percent,
+                name,
+                String.format(Locale.US, "%.1f", exploredPercent)
+            )
+        }
+    }
+
+    private class RingBounds(
+        val ring: List<LatLng>,
+        val minLat: Double,
+        val maxLat: Double,
+        val minLng: Double,
+        val maxLng: Double
+    )
+
+    // Same overlapping-disc estimate as EXPLORED_POINT_AREA_KM2: each explored
+    // point inside the boundary contributes one full disc.
+    private fun computeExploredPercent(
+        place: NominatimClient.PlaceInfo,
+        points: List<ApproximateLocation>
+    ): Double {
+        val rings = place.outerRings.map { ring ->
+            var minLat = Double.POSITIVE_INFINITY
+            var maxLat = Double.NEGATIVE_INFINITY
+            var minLng = Double.POSITIVE_INFINITY
+            var maxLng = Double.NEGATIVE_INFINITY
+            for (point in ring) {
+                minLat = min(minLat, point.latitude)
+                maxLat = max(maxLat, point.latitude)
+                minLng = min(minLng, point.longitude)
+                maxLng = max(maxLng, point.longitude)
+            }
+            RingBounds(ring, minLat, maxLat, minLng, maxLng)
+        }
+        var inside = 0
+        for (point in points) {
+            val lat = point.latitude
+            val lng = point.longitude
+            val contained = rings.any { bounds ->
+                lat in bounds.minLat..bounds.maxLat &&
+                    lng in bounds.minLng..bounds.maxLng &&
+                    PolyUtil.containsLocation(lat, lng, bounds.ring, true)
+            }
+            if (contained) {
+                inside++
+            }
+        }
+        val pointAreaM2 = Math.PI * LocationOrder.METERS_RADIUS * LocationOrder.METERS_RADIUS
+        return min(100.0, inside * pointAreaM2 / place.areaM2 * 100)
+    }
+
     private fun updateUncoveredArea() {
         val now = SystemClock.elapsedRealtime()
         if (now - lastHudAreaUpdateMs < HUD_AREA_UPDATE_INTERVAL_MS) {
@@ -900,13 +993,22 @@ class FogOfExplore : AppCompatActivity(), OnMapReadyCallback {
         }
         lastHudAreaUpdateMs = now
         lifecycleScope.launch(Dispatchers.IO) {
-            val area = recorder.selectAll().size * EXPLORED_POINT_AREA_KM2
+            val points = recorder.selectAll()
+            val area = points.size * EXPLORED_POINT_AREA_KM2
+            val place = currentPlace
+            val percent = if (place != null && place.areaM2 > 0) {
+                computeExploredPercent(place, points)
+            } else {
+                Double.NaN
+            }
             withContext(Dispatchers.Main) {
                 binding.hudUncoveredValue.text = if (area >= 10) {
                     String.format(Locale.US, "%.0f", area)
                 } else {
                     String.format(Locale.US, "%.2f", area)
                 }
+                exploredPercent = percent
+                updatePlaceChipText()
             }
         }
     }

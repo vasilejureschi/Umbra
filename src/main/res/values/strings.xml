@@ -99,6 +99,8 @@
     <string name="hud_waiting_for_fix">waiting for GPS fix…</string>
     <string name="hud_uncovered_placeholder">—</string>
     <string name="hud_uncovered_label">km² uncovered</string>
+    <string name="hud_place_percent">%1$s · %2$s%%</string>
+    <string name="hud_place_percent_tiny">%1$s · &lt;0.1%%</string>
     <string name="hud_toggle_fog">Toggle fog overlay</string>
     <string name="hud_recenter">Center on my location</string>
     <string name="about_open_source">open source</string>
